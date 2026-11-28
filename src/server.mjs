@@ -923,7 +923,7 @@ async function status(inst) {
     const st = await Promise.race([get, new Promise((r) => setTimeout(r, 2500, null))]);
     return { ...pub(inst), status: st ?? lastStatus.get(inst.id) ?? "checking" };
   } catch (e) {
-    return { ...pub(inst), status: e.status === 401 || e.status === 400 ? "reconnect Fly" : "unknown" };
+    return { ...pub(inst), status: e.status === 401 || e.status === 400 ? "reconnect Fly" : lastStatus.get(inst.id) ?? "checking" }; // a 429 or a timeout isn't the site's fault
   }
 }
 
