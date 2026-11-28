@@ -43,7 +43,7 @@ const moved = (i) => {
   if (!p) return "";
   if (m.state === "skipped") return `<div class="meta">Started fresh. You can still <a href="/cloud/import/${esc(i.id)}" target="_blank" rel="opener">bring ${esc(host)}'s notes and memory over</a>.</div>`;
   if (m.state === "running") return `<div class="meta">Bringing notes and memory over from ${esc(host)}…</div>`;
-  if (m.state === "done") return `<div class="meta">${esc(m.report)}</div>`;
+  if (m.state === "done") return ""; // the move's popup already said what came over
   return `<div class="meta">This site already had Agent Keyboard at <b>${esc(host)}</b>. Bring its notes and memory over? Its bar stays on your site until you choose.</div>${m.state === "error" ? `<p class="err">${esc(m.error)}</p>` : ""}<div class="row"><a class="btn ghost" href="/cloud/import/${esc(i.id)}" target="_blank" rel="opener">Bring them over</a><button class="btn ghost" data-a="import-skip">Start fresh</button></div>`;
 };
 // The older bar stays on the site until its notes are brought over or skipped; then the tag is swapped.

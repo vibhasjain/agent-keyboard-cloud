@@ -769,7 +769,7 @@ async function applyMoved(api, id, r) {
 function importReport(r, origin) {
   const host = new URL(origin).host;
   if (r.error) return r.error;
-  const what = r.notesOnly ? `${r.notes} notes (memory and settings need ${host} updated first)` : `${r.notes} notes, ${r.memories} memories, settings${r.env?.length ? `, keys (${r.env.join(", ")})` : ""}${r.files ? `, ${r.files} working files` : ""}${r.skills?.length ? `, ${r.skills.length} skills` : ""}${r.sandboxes?.length ? ` and ${r.sandboxes.length} open sandboxes` : ""}`;
+  const what = r.notesOnly ? `${r.notes} notes (memory and settings need ${host} updated first)` : `${r.notes} notes, ${r.memories} memories, settings${r.env?.length ? `, keys (${r.env.join(", ")})` : ""}${r.files ? `, ${r.files} working files` : ""}${r.skills?.length ? `, ${r.skills.length} skill${r.skills.length > 1 ? "s" : ""}` : ""}${r.sandboxes?.length ? ` and ${r.sandboxes.length} open sandboxes` : ""}`;
   const a = r.applied;
   return `Brought over ${what} from ${host}.` +
     (a?.origins?.length ? ` The bar now also works on ${a.origins.map((o) => o.replace(/^https:\/\//, "")).join(", ")}.` : "") +
