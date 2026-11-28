@@ -10,7 +10,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import { createServer } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
-import { mint, pollClaim, register, sprites } from "./fly.mjs";
+import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
 import { appReady, authorizeUrl, createdFromManifest, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { addTag, getRepo, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
@@ -136,6 +136,13 @@ const setAcct = (email, v) => { accts.set(email, { ...accts.get(email), ...v });
 const newest = (email) => load().filter((i) => i.email === email).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
 const flyOf = (email) => accts.get(email)?.assertion ?? (newest(email) && open(newest(email).assertion));
 const claudeOf = (email) => accts.get(email)?.claude ?? newest(email)?.connection; // "ak": Agent Keyboard's Claude (spec 27)
+// Spec 35: Fly rejected an account's sign-in (revoked or expired). The dashboard sends the user to /start to sign in again.
+const flyDead = (email) => !!accts.get(email)?.flyDead;
+whenDead((a) => {
+  for (const email of new Set([...accts.keys(), ...load().map((i) => i.email)])) {
+    if (flyOf(email) === a && !flyDead(email)) (console.log("fly sign-in dead", email), setAcct(email, { flyDead: true }));
+  }
+});
 
 // ---- spec 27: Agent Keyboard's Claude. A paid site's agent reaches our metering proxy (direct to Fly: no proxy timeout
 // mid-stream) with a per-site token in CLAUDE_CODE_OAUTH_TOKEN (the bar's server strips ANTHROPIC_API_KEY); we keep its hash. ----
@@ -181,15 +188,15 @@ async function anthropicProxy(req, res, u) {
 const ANYMCP = (env.ANYMCP_URL ?? "https://anymcp.chat").replace(/\/$/, "");
 const anymcpOf = (email) => accts.get(email)?.anymcp ?? []; // [{ sprite, app, at, connection? | aiKey? }]
 async function anymcpHandoff(email, code) {
-  const conn = claudeOf(email), token = conn === "ak" ? aiToken() : null;
+  const conn = claudeOf(email), token = conn === "ak" ? aiToken() : null, flyKey = randomBytes(32).toString("base64url");
   const r = await fetch(`${ANYMCP}/api/handoff`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(60e3),
-    body: JSON.stringify({ code, identity_assertion: flyOf(email), ...(token ? { claude: { base_url: PROXY, token, model: "sonnet" } } : { connection_id: conn }) }),
+    body: JSON.stringify({ code, identity_assertion: flyOf(email), fly: { url: `${BASE}/cloud/anymcp/fly`, key: flyKey }, ...(token ? { claude: { base_url: PROXY, token, model: "sonnet" } } : { connection_id: conn }) }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(typeof d.error === "string" ? d.error.slice(0, 300) : `anymcp.chat answered ${r.status}`);
   if (!/^ak-anymcp-[a-z0-9-]{1,60}$/.test(d.sprite ?? "")) throw new Error("anymcp.chat sent back an unexpected agent name");
-  return { sprite: d.sprite, app: String(d.app || d.sprite).slice(0, 80), ...(token ? { aiKey: sha(token) } : { connection: conn }) };
+  return { sprite: d.sprite, app: String(d.app || d.sprite).slice(0, 80), flyKey: sha(flyKey), ...(token ? { aiKey: sha(token) } : { connection: conn }) };
 }
 // A Claude connection kept only for anymcp agents (after a Reconnect) goes once none of them, and no site, uses it.
 function retire(email, before) {
@@ -282,7 +289,7 @@ setInterval(sweepLogins, 3600e3).unref();
 async function runFly(flow) {
   try {
     const known = flyOf(flow.email);
-    let creds = known ? await mint(known).catch(() => null) : null;
+    let creds = known && !flyDead(flow.email) ? await mint(known).catch(() => null) : null;
     const reg = creds ? null : await register(flow.email);
     if (reg) step(flow, "fly", { userCode: reg.claim.user_code, verifyUrl: reg.claim.verification_uri_complete ?? reg.claim.verification_uri });
     const until = Date.now() + (reg?.claim.expires_in ?? 600) * 1000;
@@ -292,7 +299,11 @@ async function runFly(flow) {
       creds = await pollClaim(reg.claim_token);
     }
     flow.assertion = creds.identity_assertion ?? known;
-    if (flow.assertion !== accts.get(flow.email)?.assertion) setAcct(flow.email, { assertion: flow.assertion });
+    if (flow.assertion !== accts.get(flow.email)?.assertion || flyDead(flow.email)) {
+      setAcct(flow.email, { assertion: flow.assertion, flyDead: false });
+      const sealed = seal(flow.assertion); // the account's sites run on the same Fly account: they take the new sign-in too
+      save(load().map((i) => (i.email === flow.email ? { ...i, assertion: sealed } : i)));
+    }
     const api = sprites(creds), conn = claudeOf(flow.email);
     if (conn === "ak") return await runSite(flow);
     if (conn && (await api.connections()).some((c) => c.id === conn)) {
@@ -923,6 +934,7 @@ async function status(inst) {
     const st = await Promise.race([get, new Promise((r) => setTimeout(r, 2500, null))]);
     return { ...pub(inst), status: st ?? lastStatus.get(inst.id) ?? "checking" };
   } catch (e) {
+    if (e.status === 401 && !flyDead(inst.email)) mint(open(inst.assertion), true).catch(() => {}); // revoked? re-check with Fly (marks it dead)
     return { ...pub(inst), status: e.status === 401 || e.status === 400 ? "reconnect Fly" : lastStatus.get(inst.id) ?? "checking" }; // a 429 or a timeout isn't the site's fault
   }
 }
@@ -976,6 +988,17 @@ const routes = {
     const gone = (await Promise.all(list.map((a) => api.get(a.sprite).then(() => null, (e) => (e.status === 404 ? a.sprite : null))))).filter(Boolean);
     if (gone.length) setAnymcp(s.email, anymcpOf(s.email).filter((x) => !gone.includes(x.sprite)));
     send(res, 200, { agents: list.filter((a) => !gone.includes(a.sprite)).map((a) => ({ sprite: a.sprite, app: a.app, at: a.at, stale: anymcpStale(s.email, a) })) });
+  },
+  // Spec 35: an anymcp agent fetches the account's current Fly sign-in (Bearer = the fly.key from the handoff) instead of
+  // keeping the old one. {dead: <assertion>} reports one Fly rejected; we re-check it with Fly before believing it.
+  "POST /cloud/anymcp/fly": async (q, req, res, s, b) => {
+    const k = sha(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
+    const email = [...accts].find(([, a]) => a.anymcp?.some((x) => x.flyKey === k))?.[0];
+    if (!email) return send(res, 401, { error: "Unknown anymcp agent" });
+    const a = flyOf(email);
+    if (b?.dead && b.dead === a && !flyDead(email)) await mint(a, true).catch(() => {}); // a rejection marks it dead (whenDead)
+    if (flyDead(email) || !a) return send(res, 409, { error: "reconnect_fly", reconnect: `${BASE}/start?reconnect=fly` });
+    send(res, 200, { identity_assertion: a });
   },
   "POST /cloud/anymcp/off": async (q, req, res, s, b) => {
     if (!s) return send(res, 401, { error: "Sign in" });
@@ -1063,7 +1086,7 @@ const routes = {
   "GET /cloud/me": (q, req, res, s) => {
     if (!s) return send(res, 200, { signedIn: false, app: appReady() });
     const inst = load().find((i) => i.email === s.email);
-    send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!ghUser(s.login), installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), claudeAccount: !!claudeOf(s.email), cloudflare: accountLabel(cfs.get(s.email)?.accountName), resend: resends.get(s.email)?.label ?? null, fly: !!flyOf(s.email), claudeSignIn: !!claudeOf(s.email), cloudflareTokenUrl: TOKEN_URL, claude: mcpServer.claude(s.login), billing: PAID ? { ours: claudeOf(s.email) === "ak", credit: accts.get(s.email)?.credit ?? 0, month: accts.get(s.email)?.month?.m === new Date().toISOString().slice(0, 7) ? accts.get(s.email).month.spent : 0, free: !accts.get(s.email)?.freeGiven && FREE, topups: TOPUPS } : null, anymcp: anymcpOf(s.email).length > 0, events: eventsUrl(s.email), flow: flowView(flows.get(s.email)) });
+    send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!ghUser(s.login), installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), claudeAccount: !!claudeOf(s.email), cloudflare: accountLabel(cfs.get(s.email)?.accountName), resend: resends.get(s.email)?.label ?? null, fly: !!flyOf(s.email) && !flyDead(s.email), flyDead: flyDead(s.email), claudeSignIn: !!claudeOf(s.email), cloudflareTokenUrl: TOKEN_URL, claude: mcpServer.claude(s.login), billing: PAID ? { ours: claudeOf(s.email) === "ak", credit: accts.get(s.email)?.credit ?? 0, month: accts.get(s.email)?.month?.m === new Date().toISOString().slice(0, 7) ? accts.get(s.email).month.spent : 0, free: !accts.get(s.email)?.freeGiven && FREE, topups: TOPUPS } : null, anymcp: anymcpOf(s.email).length > 0, events: eventsUrl(s.email), flow: flowView(flows.get(s.email)) });
   },
   "GET /cloud/repos": async (q, req, res, s) => {
     const u = s && ghUser(s.login);

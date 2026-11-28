@@ -42,6 +42,7 @@ const STEPS = [["cloudflare", "Connect Cloudflare"], ["fly", "Connect Fly.io"], 
 const order = { cloudflare: 0, fly: 1, claude: 2, connector: 2, site: 3, ready: 3, install: 4, done: 5 };
 const steps = (s) => `<ol class="steps">${STEPS.map(([k, t], i) => `<li class="${i < order[s] || s === "done" ? "ok" : i === order[s] ? "now" : ""}">${t}</li>`).join("")}</ol>`;
 let timer, lastStep, copied = "";
+const RECONNECT = new URLSearchParams(location.search).has("reconnect"); // the dashboard sent us: Fly rejected our sign-in
 
 let billing = null; // spec 27: set when Agent Keyboard's Claude is offered
 async function render() {
@@ -67,6 +68,7 @@ async function render() {
   const idle = !f || ["error", "done", "ready"].includes(f.step) && lastStep === undefined;
   if (idle && !me.cloudflare) return cloudflare(me);
   if (idle && !(me.fly && me.claudeSignIn)) return account();
+  if (idle && RECONNECT) return location.replace("/dashboard");
   if (idle) return pick(me, f?.step === "error" ? f.error : null);
   show(f);
 }
@@ -122,7 +124,7 @@ async function pick(me, error) {
 }
 
 function show(f) {
-  if (f.step === "ready") { lastStep = undefined; return render(); }
+  if (f.step === "ready") { lastStep = undefined; return RECONNECT ? location.replace("/dashboard") : render(); }
   lastStep = f.step;
   if (f.step === "error") {
     $app.innerHTML = `<p class="err">${esc(f.error)}</p><button class="btn" id="again">Start again</button>`;
@@ -130,7 +132,7 @@ function show(f) {
     return;
   }
   if (f.step === "fly" && f.userCode) {
-    $app.innerHTML = `<p><b>2. Connect Fly.io.</b> Your sites run on Sprites in your own Fly account. The button copies this code and opens Fly: sign in there, then paste it when Fly asks. If you don't have a Fly account yet, you'll make one there. This page continues by itself.</p>
+    $app.innerHTML = `${RECONNECT ? `<p class="err">Fly stopped accepting our sign-in to your account (revoked or expired). Connect it again; your sites keep running.</p>` : ""}<p><b>2. Connect Fly.io.</b> Your sites run on Sprites in your own Fly account. The button copies this code and opens Fly: sign in there, then paste it when Fly asks. If you don't have a Fly account yet, you'll make one there. This page continues by itself.</p>
       <div class="code">${esc(f.userCode)}</div><div class="row"><a class="btn" id="open" href="${esc(f.verifyUrl)}" target="_blank" rel="noopener">Copy code &amp; open Fly.io</a></div><p class="small" id="copied" role="status">${esc(copied)}</p>${steps(f.step)}`;
     document.getElementById("open").onclick = () =>
       navigator.clipboard.writeText(f.userCode).then(

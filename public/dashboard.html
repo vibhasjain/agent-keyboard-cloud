@@ -149,6 +149,7 @@ async function claudeSwitch(start) {
 async function render(note) {
   const me = await api("me").catch(() => ({}));
   if (!me.signedIn) return location.replace("/signin");
+  if (me.flyDead) return location.replace("/start?reconnect=fly"); // Fly rejected our sign-in: connect it again (spec 35)
   listen(me.events);
   document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><button type="button" id="out">${ICON.out}Sign out</button><button type="button" id="del" aria-disabled="true" title="Delete all your sites first, then you can delete your account.">${ICON.del}Delete account</button></div></details>`;
   document.getElementById("out").onclick = () => api("logout", {}).then(() => location.reload());
@@ -170,7 +171,7 @@ async function render(note) {
       ${i.starter || i.tagPath || held(i) ? "" : `<pre>${esc(i.tag)}</pre>`}
       ${moved(i)}
       ${hosting(i, me)}
-      ${i.status === "reconnect Fly" ? `<p class="err">Our access to your Fly account expired or was revoked. Delete and set up again to reconnect.</p>` : ""}
+      ${i.status === "reconnect Fly" ? `<p class="err">Our access to your Fly account expired or was revoked. <a href="/start?reconnect=fly">Reconnect Fly</a></p>` : ""}
       <div class="row actions">${!me.cloudflare || i.pages?.state === "live" || i.pages?.state === "setting up" ? "" : `<button class="btn ghost" data-a="pages">${i.pages?.state === "error" ? "Retry Cloudflare Pages" : "Host on Cloudflare Pages"}</button>`}${i.starter || i.tagPath || held(i) ? "" : `<button class="btn ghost" data-a="tag" title="Commits the tag to your repo's index.html">Add the tag for me</button>`}</div>
       <div class="foot"><details class="more"><summary>Advanced</summary><div class="meta">Sprite <b>${esc(i.id)}</b> · ${esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>
         <div class="meta"><label class="auto perm" title="It can read your other sites' conversations and start one with their agents to ask for changes. Only on your messages, not teammates'.">Allow this agent to talk with your other sites' agents<button class="switch" role="switch" aria-checked="${!!i.mcp && i.mcp.talk !== false}" data-a="mcp-talk"></button></label></div>

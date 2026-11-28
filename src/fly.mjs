@@ -52,12 +52,19 @@ export async function pollClaim(claimToken) {
 /** Step 5: { access_token, sprites_token, sprites_api } from the stored assertion. The tokens last 24 h, so one
  *  mint serves an assertion for an hour: minting on every call (dashboard polls, anymcp) got the account rate-limited. */
 const minted = new Map(); // assertion → { at, p }
-export function mint(identityAssertion) {
+let onDead = () => {};
+/** Called with an assertion Fly rejected outright (revoked or expired, not rate-limited or down). */
+export const whenDead = (f) => (onDead = f);
+/** fresh: re-check with Fly unless minted in the last 5 min (a Sprites call just got a 401, or anymcp says it's dead). */
+export function mint(identityAssertion, fresh = false) {
   const c = minted.get(identityAssertion);
-  if (c && Date.now() - c.at < 3600e3) return c.p;
+  if (c && Date.now() - c.at < (fresh ? 300e3 : 3600e3)) return c.p;
   const p = token({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: identityAssertion });
   minted.set(identityAssertion, { at: Date.now(), p });
-  p.catch(() => minted.get(identityAssertion)?.p === p && minted.delete(identityAssertion));
+  p.catch((e) => {
+    if (minted.get(identityAssertion)?.p === p) minted.delete(identityAssertion);
+    if (e.code === "invalid_grant" || e.status === 401) onDead(identityAssertion);
+  });
   return p;
 }
 
