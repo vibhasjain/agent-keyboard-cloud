@@ -650,7 +650,8 @@ async function act(inst, action, s, b) {
   if (action === "restart") await api.exec(inst.id, "sprite-env services restart ak", { timeoutMs: 60e3 });
   else if (action === "update") {
     const version = await latest().catch(() => null), fk = feedbackKey(inst);
-    await api.exec(inst.id, fk.cmd + liveUrlCmd(inst) + INSTALL);
+    const { out } = await api.exec(inst.id, fk.cmd + liveUrlCmd(inst) + INSTALL);
+    if (out.includes("AK_BUSY")) throw Object.assign(new Error("Its agent is still working, so we didn't restart it. Try again when it's done."), { code: 409 });
     upsert({ ...(load().find((i) => i.id === inst.id) ?? inst), ref: REF, version, feedback: fk.hash });
   } else if (action === "delete") {
     // What we added outside the Sprite goes too (best effort: the site is deleted either way; misses come back as warnings).
