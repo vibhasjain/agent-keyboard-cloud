@@ -119,7 +119,7 @@ function limited(ip) {
   const now = Date.now(), hits = (ipHits.get(ip) ?? []).filter((t) => now - t < 3600e3);
   hits.push(now);
   ipHits.set(ip, hits);
-  return hits.length > 5;
+  return hits.length > 20;
 }
 
 function step(flow, s, extra = {}) {
@@ -1103,7 +1103,7 @@ const routes = {
     // rate limit, so the question doesn't use up a try.
     const mine = b.account !== true && !b.repo && (await userRepos(u.token, u.installations)).find((r) => r.full_name.toLowerCase() === `${s.login}/${slug(String(b.name ?? "my-site"))}`.toLowerCase());
     if (mine) return send(res, 409, { exists: mine.full_name, error: `You already have a repo called ${mine.full_name}.` });
-    if (limited(req.headers["x-nf-client-connection-ip"] ?? req.headers["fly-client-ip"] ?? req.socket.remoteAddress)) return send(res, 429, { error: "Too many attempts. Try again in an hour." });
+    if (limited(s.email)) return send(res, 429, { error: "Too many attempts. Try again in an hour." });
     let repo = null, domain = null, name = null;
     if (b.account === true) {
       const flow = { email: s.email, login: s.login }; // Fly and Claude only; the site is picked after
