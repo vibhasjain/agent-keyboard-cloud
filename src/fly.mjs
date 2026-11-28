@@ -1,5 +1,5 @@
 // Fly.io through auth.md (https://fly.io/auth.md, service_auth) and the Sprites REST API.
-// We keep only the user's identity_assertion; every action mints fresh 24 h tokens.
+// We keep only the user's identity_assertion; mint() gets 24 h tokens from it, reused for an hour.
 
 const FLY = "https://fly.io";
 
@@ -49,9 +49,16 @@ export async function pollClaim(claimToken) {
   }
 }
 
-/** Step 5: fresh { access_token, sprites_token, sprites_api } from the stored assertion. */
+/** Step 5: { access_token, sprites_token, sprites_api } from the stored assertion. The tokens last 24 h, so one
+ *  mint serves an assertion for an hour: minting on every call (dashboard polls, anymcp) got the account rate-limited. */
+const minted = new Map(); // assertion → { at, p }
 export function mint(identityAssertion) {
-  return token({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: identityAssertion });
+  const c = minted.get(identityAssertion);
+  if (c && Date.now() - c.at < 3600e3) return c.p;
+  const p = token({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: identityAssertion });
+  minted.set(identityAssertion, { at: Date.now(), p });
+  p.catch(() => minted.get(identityAssertion)?.p === p && minted.delete(identityAssertion));
+  return p;
 }
 
 /** A Sprites API client for one set of minted tokens. */
