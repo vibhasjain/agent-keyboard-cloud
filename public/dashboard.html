@@ -44,8 +44,10 @@ const moved = (i) => {
   if (m.state === "skipped") return `<div class="meta">Started fresh. You can still <a href="/cloud/import/${esc(i.id)}" target="_blank" rel="opener">bring ${esc(host)}'s notes and memory over</a>.</div>`;
   if (m.state === "running") return `<div class="meta">Bringing notes and memory over from ${esc(host)}…</div>`;
   if (m.state === "done") return ""; // the move's popup already said what came over
-  return `<div class="meta">This site already had Agent Keyboard at <b>${esc(host)}</b>. Bring its notes and memory over? Its bar stays on your site until you choose.</div>${m.state === "error" ? `<p class="err">${esc(m.error)}</p>` : ""}<div class="row"><a class="btn ghost" href="/cloud/import/${esc(i.id)}" target="_blank" rel="opener">Bring them over</a><button class="btn ghost" data-a="import-skip">Start fresh</button></div>`;
+  return `<div class="meta">This site already had Agent Keyboard at <b>${esc(host)}</b>. Bring its notes and memory over? Its bar stays on your site until you choose.</div>${m.state === "error" ? `<p class="err">${esc(m.error)}</p>` : ""}<div class="row">${settingUp(i) ? `<button class="btn ghost" disabled title="Setup is still moving your site; this turns on when it's done">Bring them over</button>` : `<a class="btn ghost" href="/cloud/import/${esc(i.id)}" target="_blank" rel="opener">Bring them over</a>`}<button class="btn ghost" data-a="import-skip">Start fresh</button></div>`;
 };
+// Setup still running (it moves the domain, which is down ~1 min): the old server would find no bar on it. 15 min cap in case setup died.
+const settingUp = (i) => i.ready === false && Date.now() - new Date(i.createdAt) < 15 * 60e3;
 // The older bar stays on the site until its notes are brought over or skipped; then the tag is swapped.
 const held = (i) => i.previous && !["done", "skipped"].includes(i.migrate?.state);
 let timer;

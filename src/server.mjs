@@ -404,7 +404,7 @@ async function runSite(flow) {
   // A brought site gets the tag committed to its index.html; if there isn't one, the page shows it to paste.
   // One with an older bar keeps it until its notes are brought over or skipped (swapBar).
   const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await addTag(user.token, r.repo, r.tag, undefined, true).catch(() => ({ path: null, previous: null }));
-  upsert({ id: r.sprite, tagPath, previous, email: flow.email, login: flow.login, siteId: r.siteId, repo: r.repo, domain: r.domain, url: r.url, connection: r.connection, starter: r.starter, tag: r.tag, feedback: r.feedback, via: flow.via, ref: REF, version, ...(ours ? { aiKey: sha(token) } : {}), createdAt: new Date().toISOString(), assertion: seal(flow.assertion) });
+  upsert({ id: r.sprite, tagPath, previous, email: flow.email, login: flow.login, siteId: r.siteId, repo: r.repo, domain: r.domain, url: r.url, connection: r.connection, starter: r.starter, tag: r.tag, feedback: r.feedback, via: flow.via, ready: false, ref: REF, version, ...(ours ? { aiKey: sha(token) } : {}), createdAt: new Date().toISOString(), assertion: seal(flow.assertion) });
   flow.assertion = null;
   // Every site is hosted on Cloudflare Pages (connected before the flow starts).
   flow.detail = "hosting your site on Cloudflare Pages";
@@ -420,6 +420,7 @@ async function runSite(flow) {
     for (let t = 0; t < 36 && !(await fetch(`https://${flow.domain}/`, { signal: AbortSignal.timeout(5000) }).then((x) => x.ok, () => false)); t++) await new Promise((ok) => setTimeout(ok, 5000));
     inst = load().find((i) => i.id === r.sprite);
   }
+  if (inst) upsert({ ...inst, ready: true }); // the dashboard's Bring them over un-grays
   const pages = inst?.pages ?? {};
   step(flow, "done", { result: { url: pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous } });
 }
