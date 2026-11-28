@@ -34,7 +34,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const api = async (path, body) => {
   const r = await fetch("/cloud/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || "Something went wrong (" + r.status + ")");
+  if (!r.ok) throw Object.assign(new Error(d.error || "Something went wrong (" + r.status + ")"), { data: d });
   return d;
 };
 // Cloudflare, Fly and Claude are connected once for all your sites; each new site is just pick + install.
@@ -94,11 +94,11 @@ async function account() {
   catch (err) { $app.innerHTML = `<p class="err">${esc(err.message)}</p>${steps("fly")}`; }
 }
 
-async function pick(me, error) {
+async function pick(me, error, exists, typed) {
   let repos = [];
   try { repos = (await api("repos")).repos; } catch (e) { error = e.message; }
   $app.innerHTML = `<p><b>4. Pick your site and its domain.</b> Cloudflare connected (${esc(me.cloudflare)}) · Fly.io connected · Claude connected.</p>
-    ${error ? `<p class="err">${esc(error)}</p>` : ""}
+    ${exists ? `<div id="reuse"><p>You already have <b>${esc(exists)}</b> on GitHub. Did you mean to use it for this site?</p><div class="row"><button class="btn" type="button" id="use">Use ${esc(exists)}</button><button class="btn ghost" type="button" id="other">Pick another name</button></div></div>` : error ? `<p class="err">${esc(error)}</p>` : ""}
     <form id="f">
       <label for="repo">Your site's repo</label>
       <select id="repo"><option value="">I don't have a site yet</option>${repos.map((r) => `<option value="${esc(r.full_name)}" data-home="${esc(r.homepage)}">${esc(r.full_name)}</option>`).join("")}</select>
@@ -114,12 +114,21 @@ async function pick(me, error) {
     document.getElementById("has").hidden = !sel.value;
     document.getElementById("none").hidden = !!sel.value;
   };
+  if (typed) document.getElementById("name").value = typed;
   sel.onchange = sync; sync();
+  if (exists) {
+    document.getElementById("use").onclick = async (e) => {
+      e.target.disabled = true;
+      try { lastStep = null; show(await api("start", { repo: exists, domain: "" })); }
+      catch (err) { pick(me, err.message); }
+    };
+    document.getElementById("other").onclick = () => { document.getElementById("reuse").remove(); const n = document.getElementById("name"); n.value = `${typed}-2`; n.focus(); n.select(); };
+  }
   document.getElementById("f").onsubmit = async (e) => {
     e.preventDefault();
     e.submitter.disabled = true;
     try { lastStep = null; show(await api("start", sel.value ? { repo: sel.value, domain: dom.value } : { name: document.getElementById("name").value })); }
-    catch (err) { pick(me, err.message); }
+    catch (err) { pick(me, err.message, err.data?.exists, sel.value ? null : document.getElementById("name").value); }
   };
 }
 

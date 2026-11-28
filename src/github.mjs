@@ -27,7 +27,10 @@ export const getRepo = (token, fullName) => gh(token, "GET", `/repos/${fullName}
 
 /** A new private repo under the token's user, holding just `files` ({path: content}). */
 export async function createRepo(token, name, description, files) {
-  const repo = await gh(token, "POST", "/user/repos", { name, description, private: true, auto_init: false });
+  const repo = await gh(token, "POST", "/user/repos", { name, description, private: true, auto_init: false }).catch((e) => {
+    if (e.status === 422 && /already exists/.test(e.message)) throw new Error(`You already have a repo called ${name} on GitHub. Pick another name, or add that repo to Agent Keyboard on GitHub and pick it from the list.`);
+    throw e;
+  });
   for (const [path, content] of Object.entries(files)) {
     await gh(token, "PUT", `/repos/${repo.full_name}/contents/${path}`, {
       message: `Starter site: ${path}`,

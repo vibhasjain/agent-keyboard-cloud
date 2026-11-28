@@ -1099,6 +1099,10 @@ const routes = {
     if (!cfs.get(s.email)) return send(res, 400, { error: "Connect Cloudflare first" });
     const f = flows.get(s.email);
     if (f && !["error", "done", "ready"].includes(f.step)) return send(res, 200, flowView(f));
+    // A repo by that name already (an earlier try, say): ask whether to use it instead of failing mid-setup. Before the
+    // rate limit, so the question doesn't use up a try.
+    const mine = b.account !== true && !b.repo && (await userRepos(u.token, u.installations)).find((r) => r.full_name.toLowerCase() === `${s.login}/${slug(String(b.name ?? "my-site"))}`.toLowerCase());
+    if (mine) return send(res, 409, { exists: mine.full_name, error: `You already have a repo called ${mine.full_name}.` });
     if (limited(req.headers["x-nf-client-connection-ip"] ?? req.headers["fly-client-ip"] ?? req.socket.remoteAddress)) return send(res, 429, { error: "Too many attempts. Try again in an hour." });
     let repo = null, domain = null, name = null;
     if (b.account === true) {
