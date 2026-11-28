@@ -163,7 +163,8 @@ function show(f) {
   } else if (f.step === "done") {
     const r = f.result;
     const pe = r.pagesError ? `<p class="err">Cloudflare Pages hosting didn't finish: ${esc(r.pagesError)} Retry it from the dashboard.</p>` : "";
-    const mv = r.previous ? `<p>This site already had Agent Keyboard at <b>${esc(new URL(r.previous.origin).host)}</b>. Bring its notes and memory over? Its bar stays on your site until you choose; then it switches to this one.</p><div class="row"><a class="btn ghost" href="/cloud/import/${esc(f.sprite)}" target="_blank" rel="opener">Bring them over</a><a class="btn ghost" href="/dashboard">Decide on the dashboard</a></div>` : "";
+    const m = f.migrate, from = r.previous && esc(new URL(r.previous.origin).host);
+    const mv = !r.previous || m === "skipped" ? "" : m === "done" ? `<p>Brought the notes and memory over from <b>${from}</b>. The dashboard shows what came over.</p>` : m === "running" ? `<p>Bringing the notes and memory over from <b>${from}</b>…</p>` : `<p>This site already had Agent Keyboard at <b>${from}</b>. Bring its notes and memory over? Its bar stays on your site until you choose; then it switches to this one.</p><div class="row"><a class="btn ghost" href="/cloud/import/${esc(f.sprite)}" target="_blank" rel="opener">Bring them over</a><a class="btn ghost" href="/dashboard">Decide on the dashboard</a></div>`;
     $app.innerHTML = pe + mv + (r.previous && !r.tagPath ? steps("done") : r.starter || r.tagPath
       ? `<p><b>Done.</b> Your site is live with the bar on it, at <a href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">${esc(r.url)}</a>. Open it from here and you're already signed in to the bar: tap it and tell it what to build.</p>
          <div class="row"><a class="btn" href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">Open your site</a><a class="btn ghost" href="/dashboard">Dashboard</a></div>${steps("done")}`
@@ -171,7 +172,7 @@ function show(f) {
          <div class="row"><button class="btn" id="copy">Copy</button><a class="btn ghost" href="/dashboard">Dashboard</a></div>${steps("done")}`);
     const c = document.getElementById("copy");
     if (c) c.onclick = () => navigator.clipboard.writeText(r.tag).then(() => (c.textContent = "Copied"));
-    return;
+    if (!r.previous || m === "done" || m === "skipped") return; // else keep polling until the move is decided
   } else {
     $app.innerHTML = `<p>${esc(f.detail || "Working…")}</p>${steps(f.step)}<p class="small">This takes about a minute.</p>`;
   }

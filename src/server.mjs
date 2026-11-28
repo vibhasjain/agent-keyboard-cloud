@@ -409,7 +409,7 @@ async function runSite(flow) {
   step(flow, "done", { result: { url: pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous } });
 }
 
-const flowView = (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, sprite: f.sprite };
+const flowView = (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, sprite: f.sprite, migrate: f.sprite && load().find((i) => i.id === f.sprite)?.migrate?.state };
 
 // ---- Cloudflare Pages (spec #13): project, repo secret + variables, the workflow, then the Sprite's config ----
 const WORKFLOW_PATH = ".github/workflows/agent-keyboard-pages.yml";

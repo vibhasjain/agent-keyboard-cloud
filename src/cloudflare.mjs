@@ -107,9 +107,15 @@ ${CF_MEMORY}`;
 // ---- custom domains (M4) ----
 const domains = (a, p) => `/accounts/${a}/pages/projects/${p}/domains`;
 const ok404 = (e) => (e.status === 404 ? null : Promise.reject(e));
-/** Attach `host` to the Pages project (fine if it already is). */
-export const addPagesDomain = (token, a, p, host) =>
-  cf(token, "POST", domains(a, p), { name: host }).catch((e) => (/already/i.test(e.message) ? null : Promise.reject(e)));
+/** Attach `host` to the Pages project (fine if it already is). If another project in the account has it
+ *  (an older site moved here), move it: otherwise its DNS points here while that project still holds it, and it goes down. */
+export async function addPagesDomain(token, a, p, host) {
+  try { return await cf(token, "POST", domains(a, p), { name: host }); } catch (e) { if (!/already/i.test(e.message)) throw e; }
+  if (await cf(token, "GET", `${domains(a, p)}/${host}`).catch(ok404)) return;
+  for (const o of await cf(token, "GET", `/accounts/${a}/pages/projects`))
+    if (o.name !== p && o.domains?.includes(host)) await cf(token, "DELETE", `${domains(a, o.name)}/${host}`);
+  await cf(token, "POST", domains(a, p), { name: host });
+}
 export const removePagesDomain = (token, a, p, host) => cf(token, "DELETE", `${domains(a, p)}/${host}`).catch(ok404);
 /** Pages' view of the domain: { status: "active" | "pending" | …, verification_data, validation_data }. */
 /** Delete a Pages project (its custom domains first): the site goes offline. */
