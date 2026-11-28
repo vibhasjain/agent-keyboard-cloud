@@ -414,6 +414,10 @@ async function runSite(flow) {
   if (flow.domain && inst?.pages?.state === "live" && HOST.test(flow.domain) && !/\.(pages\.dev|sprites\.app|workers\.dev)$/.test(flow.domain)) {
     flow.detail = `connecting ${flow.domain}`;
     await addDomain(inst, cfs.get(flow.email), flow.domain).catch((e) => console.error("domain", r.sprite, e.message));
+    // Moving a domain between Pages projects takes it down for about a minute (522). Don't say done before
+    // it serves again: "Bring them over" checks the live page for the old bar and falls back to a password page.
+    flow.detail = `waiting for ${flow.domain} to come back up`;
+    for (let t = 0; t < 36 && !(await fetch(`https://${flow.domain}/`, { signal: AbortSignal.timeout(5000) }).then((x) => x.ok, () => false)); t++) await new Promise((ok) => setTimeout(ok, 5000));
     inst = load().find((i) => i.id === r.sprite);
   }
   const pages = inst?.pages ?? {};
