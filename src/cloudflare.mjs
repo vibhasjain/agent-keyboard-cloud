@@ -110,6 +110,13 @@ const ok404 = (e) => (e.status === 404 ? null : Promise.reject(e));
 /** Attach `host` to the Pages project (fine if it already is). If another project in the account has it
  *  (an older site moved here), move it: otherwise its DNS points here while that project still holds it, and it goes down. */
 export async function addPagesDomain(token, a, p, host) {
+  // Not before the project has a live deploy (a new one's first comes from the workflow a minute later):
+  // the domain would serve nothing meanwhile, and a move's approval would find no bar on it.
+  for (let t = 0; t < 36; t++) {
+    const ds = await cf(token, "GET", `/accounts/${a}/pages/projects/${p}/deployments`).catch(() => []);
+    if (ds.some((d) => d.latest_stage?.name === "deploy" && d.latest_stage.status === "success")) break;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
   try { return await cf(token, "POST", domains(a, p), { name: host }); } catch (e) { if (!/already/i.test(e.message)) throw e; }
   if (await cf(token, "GET", `${domains(a, p)}/${host}`).catch(ok404)) return;
   for (const o of await cf(token, "GET", `/accounts/${a}/pages/projects`))
