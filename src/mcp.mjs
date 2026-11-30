@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings"],
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "setup_email"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
