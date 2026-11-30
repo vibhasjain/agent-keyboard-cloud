@@ -20,11 +20,11 @@
 <link rel="stylesheet" href="/cloud/cloud.css">
 </head>
 <body>
-<div class="wrap">
+<main class="wrap">
   <div class="top"><a class="brand" href="https://agentkeyboard.com"><img src="https://agentkeyboard.com/typewriter-mark.png" alt=""><b>Agent Keyboard</b></a></div>
   <h1>Sign in to Agent Keyboard</h1>
   <div class="card"><p>Sign in with GitHub to set up Agent Keyboard or manage your instances.</p><a class="btn" id="go" href="/cloud/github/login?next=dashboard">Sign in with GitHub</a></div>
-</div>
+</main>
 <script>
 // ?next=start comes from /start: GitHub then walks a new user through installing the app.
 const n = new URLSearchParams(location.search).get("next") ?? "", next = n === "start" || n === "/anymcp" ? n : "dashboard";
