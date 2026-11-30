@@ -60,7 +60,7 @@ export function store({ url, serviceKey }, { seal, open }) {
   }
 
   // Locks for background work that only one instance should do at a time (timers, sweeps, auto-update).
-  const me = randomBytes(6).toString("hex");
+  const me = process.env.FLY_MACHINE_ID || randomBytes(6).toString("hex"); // stable across restarts, so a deploy mid-pass doesn't leave its lock held for the full term
   const locks = table("cloud_locks");
   /** Hold `name` for `ms` unless another instance holds it. true if this instance has it now. */
   async function claim(name, ms) {
