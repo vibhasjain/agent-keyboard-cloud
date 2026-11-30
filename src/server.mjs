@@ -675,9 +675,16 @@ async function toSite(inst, route, body) {
 // Spec 30: a sleeping Sprite's cron timer sleeps too. Each Sprite reports when its next slot is due
 // (every few minutes while awake); at that time we wake it with an exec that stays open past the bar's
 // boot grace and first tick (7 min), then while a job runs (up to 1 h), so the Sprite stays up for the run.
+// The Agent Keyboard server itself (FEEDBACK_INBOX_URL's host) stops when idle too: it reports its slots with the
+// feedback inbox secret, and we wake it with a request then.
+const SERVER = new URL(env.FEEDBACK_INBOX_URL ?? "https://agent-keyboard.fly.dev/sites/halo/feedback-inbox").origin;
+const fromServer = (req) => {
+  const want = Buffer.from(env.FEEDBACK_INBOX_SECRET ?? ""), got = Buffer.from(String(req.headers["x-ak-feedback"] ?? ""));
+  return want.length > 0 && got.length === want.length && timingSafeEqual(got, want);
+};
 async function wakeAt(req, res) {
-  const inst = await bySpriteKey(req);
-  if (!inst) return send(res, 401, { error: "unknown instance" });
+  const server = fromServer(req), inst = !server && (await bySpriteKey(req));
+  if (!server && !inst) return send(res, 401, { error: "unknown instance" });
   let raw = "";
   for await (const c of req) if ((raw += c).length > 1e3) return send(res, 413, { error: "too large" });
   let f;
@@ -685,6 +692,7 @@ async function wakeAt(req, res) {
   const at = f?.at === null ? null : Date.parse(f?.at);
   if (at !== null && !Number.isFinite(at)) return send(res, 400, { error: "at must be an ISO time or null" });
   const iso = at === null ? undefined : new Date(at).toISOString();
+  if (server) return (await (iso ? states.put("wake:server", { at: iso, exp: at + 86400e3 }) : states.del("wake:server")), send(res, 200, { ok: true }));
   if (inst.wakeAt !== iso) await patch(inst.id, { wakeAt: iso });
   send(res, 200, { ok: true });
 }
@@ -698,6 +706,11 @@ every("wake", 60e3, async () => {
     (async () => sprites(await mint(open(inst.assertion))).exec(inst.id, WAKE, { timeoutMs: 75 * 60e3 }))()
       .catch((e) => console.error("cron wake", inst.id, e.message))
       .finally(() => waking.delete(inst.id));
+  }
+  const s = await states.get("wake:server");
+  if (s && Date.parse(s.at) <= Date.now() && (await states.take("wake:server"))) {
+    console.log("cron wake", SERVER); // any request starts its machine; it runs the due slot within a tick and reports the next
+    fetch(`${SERVER}/health`, { signal: AbortSignal.timeout(120e3) }).catch((e) => console.error("cron wake", SERVER, e.message));
   }
 }, 30e3);
 // Auto-update (on unless the owner turned it off): hourly, each Sprite behind the latest version reinstalls,
