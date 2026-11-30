@@ -30,6 +30,17 @@
 <script>
 const $app = document.getElementById("app");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+// Our own confirm/alert: the browser's own popups grow a "stop this page's dialogs" checkbox after a few, unlabeled in some browsers.
+const ask = (msg, alertOnly) => new Promise((ok) => {
+  const d = document.createElement("dialog");
+  d.className = "ask";
+  d.innerHTML = `<p></p><form method="dialog">${alertOnly ? "" : '<button class="btn ghost" value="">Cancel</button>'}<button class="btn" value="1" autofocus>OK</button></form>`;
+  d.querySelector("p").textContent = msg;
+  d.onclose = () => (d.remove(), ok(!!d.returnValue));
+  document.body.append(d);
+  d.showModal();
+});
+const say = (msg) => ask(msg, true);
 const api = async (path, body) => {
   const r = await fetch("/cloud/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   const d = await r.json().catch(() => ({}));
@@ -155,7 +166,7 @@ async function render(note) {
   listen(me.events);
   document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><button type="button" id="out">${ICON.out}Sign out</button><button type="button" id="del" aria-disabled="true" title="Delete all your sites first, then you can delete your account.">${ICON.del}Delete account</button></div></details>`;
   document.getElementById("out").onclick = () => api("logout", {}).then(() => location.reload());
-  document.getElementById("del").onclick = () => alert("Delete all your sites first, then you can delete your account.");
+  document.getElementById("del").onclick = () => say("Delete all your sites first, then you can delete your account.");
   document.getElementById("acts").innerHTML = `<a class="btn round" href="/start" title="Add a site" aria-label="Add a site">${ICON.add}</a>`;
   let list;
   let latest;
@@ -188,9 +199,9 @@ async function render(note) {
     amStale = agents.some((a) => a.app === "Agent Keyboard" && a.stale);
     amSync();
     document.getElementById("amslot").innerHTML = agents.filter((a) => a.app !== "Agent Keyboard").map((a) => `<p class="small acct">anymcp: ${esc(a.app)} on${a.stale ? " (still on your previous Claude: switch it from its bar)" : ""}<span><a href="#" class="amoff" data-sprite="${esc(a.sprite)}" data-app="${esc(a.app)}">Turn off</a></span></p>`).join("");
-    document.querySelectorAll(".amoff").forEach((x) => x.addEventListener("click", (e) => {
+    document.querySelectorAll(".amoff").forEach((x) => x.addEventListener("click", async (e) => {
       e.preventDefault();
-      if (confirm(`Turn off anymcp for ${x.dataset.app}? This deletes its Sprite from your Fly account.`)) api("anymcp/off", { sprite: x.dataset.sprite }).then(() => render(), (err) => render(err.message));
+      if (await ask(`Turn off anymcp for ${x.dataset.app}? This deletes its Sprite from your Fly account.`)) api("anymcp/off", { sprite: x.dataset.sprite }).then(() => render(), (err) => render(err.message));
     }));
   }, () => {});
   for (const id of advanced()) $app.querySelector(`.inst[data-adv="${CSS.escape(id)}"] details.more`)?.setAttribute("open", "");
@@ -237,7 +248,7 @@ async function render(note) {
       } catch (err) { btn.disabled = false; btn.textContent = "Invite"; fail(err); }
     };
     f.querySelectorAll("button[data-email]").forEach((x) => (x.onclick = async () => {
-      if (!confirm(`Remove ${x.dataset.email}? They can no longer use the bar on this site.`)) return;
+      if (!await ask(`Remove ${x.dataset.email}? They can no longer use the bar on this site.`)) return;
       x.disabled = true;
       try { await api(`instances/${id}/uninvite`, { email: x.dataset.email }); render(`Removed ${x.dataset.email}.`); }
       catch (err) { x.disabled = false; fail(err); }
@@ -262,21 +273,21 @@ async function render(note) {
     };
   };
   if (!me.cloudflare) wire();
-  const disconnect = (id, path, msg) => document.getElementById(id)?.addEventListener("click", (e) => {
+  const disconnect = (id, path, msg) => document.getElementById(id)?.addEventListener("click", async (e) => {
     e.preventDefault();
-    if (confirm(msg)) api(path, {}).then(() => render(), (err) => render(err.message));
+    if (await ask(msg)) api(path, {}).then(() => render(), (err) => render(err.message));
   });
   disconnect("cfx", "cloudflare/remove", "Disconnect Cloudflare? We delete our copy of your token. Sites already on Cloudflare Pages keep deploying with the copy in each repo's GitHub secrets; revoke the token on Cloudflare to stop those too.");
   disconnect("rsx-acct", "resend/remove", "Disconnect Resend? We delete our copy of your key. Each site keeps its own sending-only key; delete those on Resend to stop its email.");
   // Spec 27: switch every site to Agent Keyboard's Claude (the same progress card as Reconnect), and top up on Stripe.
   document.getElementById("clours")?.addEventListener("click", async (e) => {
     e.preventDefault();
-    if (!confirm(`Switch all your sites to Agent Keyboard's Claude? You pay as you go from prepaid credit${me.billing.free ? ` ($${me.billing.free / 1e6} free to start)` : ""}. Each site restarts once, which stops any job running on it. Switch back any time.`)) return;
-    try { await api("claude/ours", {}); claudeSwitch(); } catch (err) { alert(err.message); }
+    if (!await ask(`Switch all your sites to Agent Keyboard's Claude? You pay as you go from prepaid credit${me.billing.free ? ` ($${me.billing.free / 1e6} free to start)` : ""}. Each site restarts once, which stops any job running on it. Switch back any time.`)) return;
+    try { await api("claude/ours", {}); claudeSwitch(); } catch (err) { say(err.message); }
   });
   document.querySelectorAll(".topup").forEach((a) => a.addEventListener("click", async (e) => {
     e.preventDefault();
-    try { location.href = (await api("billing/topup", { usd: Number(a.dataset.usd) })).url; } catch (err) { alert(err.message); }
+    try { location.href = (await api("billing/topup", { usd: Number(a.dataset.usd) })).url; } catch (err) { say(err.message); }
   }));
   document.getElementById("clre")?.addEventListener("click", (e) => {
     e.preventDefault();
@@ -292,7 +303,7 @@ async function render(note) {
   });
   $app.querySelectorAll("button[data-a]").forEach((b) => (b.onclick = async () => {
     const id = b.closest(".inst").dataset.id, a = b.dataset.a;
-    if (a === "domain-remove" && !confirm(`Remove this domain from your Pages site? Its DNS record stays; delete it yourself if you no longer need it.${b.closest(".inst").querySelector("[data-a=email-toggle][aria-checked=true]") ? " Email from this domain stops too." : ""}`)) return;
+    if (a === "domain-remove" && !await ask(`Remove this domain from your Pages site? Its DNS record stays; delete it yourself if you no longer need it.${b.closest(".inst").querySelector("[data-a=email-toggle][aria-checked=true]") ? " Email from this domain stops too." : ""}`)) return;
     // Email: on sets it up (first connecting Resend, with the guided steps); off deletes the site's sending key.
     if (a === "email-toggle") {
       const on = b.getAttribute("aria-checked") !== "true", slot = b.closest(".inst").querySelector(".rsslot");
@@ -314,8 +325,8 @@ async function render(note) {
       return api(`instances/${id}/mcp`, { talk, manage }).then(() => render(), (e) => render(e.message));
     }
     const inst = list.find((x) => x.id === id), pg = inst?.pages;
-    if (a === "delete" && !confirm(`Delete ${id}? This removes the Sprite and its Claude connector from your Fly account${pg?.project && !pg.git ? ", and the Cloudflare deploy workflow, secret and variables from your repo" : ""}${inst?.mail?.keyId ? ", and the site's Resend sending key" : ""}. Your repo and its code stay.`)) return;
-    const offline = a === "delete" && !!pg?.created && confirm(`Also take the website offline? OK deletes its Cloudflare Pages project ${pg.project}${inst.customDomain ? ` (and ${inst.customDomain.host} stops serving it)` : ""}. Cancel keeps the site up as it is now.`);
+    if (a === "delete" && !await ask(`Delete ${id}? This removes the Sprite and its Claude connector from your Fly account${pg?.project && !pg.git ? ", and the Cloudflare deploy workflow, secret and variables from your repo" : ""}${inst?.mail?.keyId ? ", and the site's Resend sending key" : ""}. Your repo and its code stay.`)) return;
+    const offline = a === "delete" && !!pg?.created && await ask(`Also take the website offline? OK deletes its Cloudflare Pages project ${pg.project}${inst.customDomain ? ` (and ${inst.customDomain.host} stops serving it)` : ""}. Cancel keeps the site up as it is now.`);
     (b.closest(".row")?.querySelectorAll("button") ?? [b]).forEach((x) => (x.disabled = true));
     b.classList.remove("round"); // the progress label replaces the icon
     b.textContent = LABEL[a];
@@ -360,7 +371,7 @@ let amJwt, amOn = null, amPush = false, amAuto = false, amStarting = false, amSt
 function amSync() {
   if (!amStale || !amOn || amStarting || amSwitched) return;
   amSwitched = true;
-  amEnable().catch((err) => { amStarting = false; alert(err.message); });
+  amEnable().catch((err) => { amStarting = false; say(err.message); });
 }
 window.anymcp = Object.assign(window.anymcp || {}, { token: async () => {
   if (!amJwt || amJwt.exp < Date.now() + 60e3) { const r = await fetch("/cloud/anymcp/jwt"); amJwt = r.ok ? { t: (await r.json()).token, exp: Date.now() + 600e3 } : null; }
@@ -383,15 +394,15 @@ function amRow() {
   el.innerHTML = `<p class="small acct" title="An agent in a chat bar on this page that lists, sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.">Chat agent: ${amOn ? "on" : "off"}<span><a href="#" id="amtog">${amOn ? "Turn off" : "Turn on"}</a></span></p>${amOn ? `<p class="small acct" title="Agent Keyboard news for your chat agent, at most once a day and 4 times a month, using a little of your Claude. (Setup results and replies to feedback you sent from the chat always reach it.) It can only read and tell you: any change waits for your OK.">Let agentkeyboard.com message my agent: ${amPush ? "on" : "off"}<span><a href="#" id="ampush">${amPush ? "Turn off" : "Turn on"}</a></span></p>${amPush ? `<p class="small acct" title="When our news fits, your chat agent may change your sites' settings (auto-update, agent access) on its own, and tells you what it did. Anything else still waits for your OK.">Let my agent act on agentkeyboard.com news without asking: ${amAuto ? "on" : "off"}<span><a href="#" id="amauto">${amAuto ? "Turn off" : "Turn on"}</a></span></p>` : ""}` : ""}`;
   for (const [id, fn, v] of [["ampush", "push", amPush], ["amauto", "pushAuto", amAuto]]) {
     const a = document.getElementById(id);
-    if (a) a.onclick = (e) => { e.preventDefault(); a.textContent = "Saving…"; anymcp[fn](!v).then(() => anymcp.refresh()).catch((err) => { amRow(); alert(err.message); }); }; // refresh: anymcp.push/pushAuto don't repaint its open menu
+    if (a) a.onclick = (e) => { e.preventDefault(); a.textContent = "Saving…"; anymcp[fn](!v).then(() => anymcp.refresh()).catch((err) => { amRow(); say(err.message); }); }; // refresh: anymcp.push/pushAuto don't repaint its open menu
   }
   document.getElementById("amtog").onclick = async (e) => {
     e.preventDefault();
     try {
-      if (amOn) { if (confirm("Turn off the chat agent? This deletes its Sprite, its chat and its Claude sign-in.")) { const r = await anymcp.disable(); if (r?.left) alert(`The chat agent is off, but its Sprite ${r.left} may still be on your Fly account. Delete it there if it is.`); } return; }
+      if (amOn) { if (await ask("Turn off the chat agent? This deletes its Sprite, its chat and its Claude sign-in.")) { const r = await anymcp.disable(); if (r?.left) say(`The chat agent is off, but its Sprite ${r.left} may still be on your Fly account. Delete it there if it is.`); } return; }
       anymcp.offer(true); // undoes the bar's "Don't show again"
       await amEnable();
-    } catch (err) { amStarting = false; alert(err.message); }
+    } catch (err) { amStarting = false; say(err.message); }
   };
 }
 // Turn on, from this row or the bar's invite ("Chat with your sites"): a fresh token replaces any old one.
@@ -399,7 +410,7 @@ async function amEnable() {
   amStarting = true;
   await anymcp.enable((await api("anymcp/token", {})).token);
 }
-addEventListener("anymcp:enable-request", () => amEnable().catch((err) => { amStarting = false; alert(err.message); }));
+addEventListener("anymcp:enable-request", () => amEnable().catch((err) => { amStarting = false; say(err.message); }));
 addEventListener("anymcp:status", (e) => {
   const { on, setup, push, pushAuto } = e.detail;
   if (on || setup) amStarting = false;

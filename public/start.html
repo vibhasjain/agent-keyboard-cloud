@@ -31,6 +31,17 @@
 <script>
 const $app = document.getElementById("app");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+// Our own confirm/alert: the browser's own popups grow a "stop this page's dialogs" checkbox after a few, unlabeled in some browsers.
+const ask = (msg, alertOnly) => new Promise((ok) => {
+  const d = document.createElement("dialog");
+  d.className = "ask";
+  d.innerHTML = `<p></p><form method="dialog">${alertOnly ? "" : '<button class="btn ghost" value="">Cancel</button>'}<button class="btn" value="1" autofocus>OK</button></form>`;
+  d.querySelector("p").textContent = msg;
+  d.onclose = () => (d.remove(), ok(!!d.returnValue));
+  document.body.append(d);
+  d.showModal();
+});
+const say = (msg) => ask(msg, true);
 const api = async (path, body) => {
   const r = await fetch("/cloud/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   const d = await r.json().catch(() => ({}));
@@ -54,9 +65,9 @@ async function render() {
   if (me.signedIn && !document.querySelector(".acct-menu")) {
     document.querySelector(".top").insertAdjacentHTML("beforeend", `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span>${me.instance ? `<a href="/dashboard"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>Your sites</a>` : ""}<button type="button" id="out"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Sign out</button>${me.instance ? "" : `<button type="button" id="del"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete account</button>`}</div></details>`);
     document.getElementById("out").onclick = () => api("logout", {}).then(() => location.reload());
-    document.getElementById("del")?.addEventListener("click", () => {
-      if (!confirm("Delete your Agent Keyboard account? We delete your Claude connector and the Fly, Cloudflare, Resend and GitHub tokens we keep, everything else we store about you, and sign you out. This can't be undone. Your repos and your Fly, Cloudflare and GitHub accounts stay (uninstall the Agent Keyboard GitHub App on GitHub if you like).")) return;
-      api("account/delete", {}).then((r) => { if (r.warning) alert(r.warning); location.reload(); }, (e) => alert(e.message));
+    document.getElementById("del")?.addEventListener("click", async () => {
+      if (!await ask("Delete your Agent Keyboard account? We delete your Claude connector and the Fly, Cloudflare, Resend and GitHub tokens we keep, everything else we store about you, and sign you out. This can't be undone. Your repos and your Fly, Cloudflare and GitHub accounts stay (uninstall the Agent Keyboard GitHub App on GitHub if you like).")) return;
+      api("account/delete", {}).then(async (r) => { if (r.warning) await say(r.warning); location.reload(); }, (e) => say(e.message));
     });
   }
   if (!me.signedIn || !me.github) {
@@ -216,7 +227,7 @@ secret: async ({ name, scope, value }) => {
   else throw new Error("Which site is this key for? Ask again with the site's id.");
   render();
 }, setup: (x) => api("anymcp/enable", { code: x?.code ?? x }) });
-addEventListener("anymcp:enable-request", () => api("anymcp/token", {}).then(({ token }) => anymcp.enable(token), (err) => alert(err.message)));
+addEventListener("anymcp:enable-request", () => api("anymcp/token", {}).then(({ token }) => anymcp.enable(token), (err) => say(err.message)));
 </script>
 <script src="https://anymcp.chat/bar.js" data-offer="Chat with your sites" data-offer-href="/dashboard" data-logo="https://agentkeyboard.com/typewriter-mark.png" data-theme="dark" data-accent="#ffb86b" defer></script>
 <script src="https://agent-keyboard.fly.dev/widget.js" data-site="halo" data-accent="rainbow" data-theme="dark" data-summon="signed-out" defer></script>
