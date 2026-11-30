@@ -201,8 +201,15 @@ async function anthropicProxy(req, res, u) {
 // No resends: a Claude switch here keeps an agent's old access working until a fresh code from anymcp's bar replaces it. ----
 const ANYMCP = (env.ANYMCP_URL ?? "https://anymcp.chat").replace(/\/$/, "");
 const anymcpOf = async (email) => (await accts.get(email))?.anymcp ?? []; // [{ sprite, app, at, connection? | aiKey? }]
+// The key an anymcp agent pulls the account's Fly sign-in with: the email, signed, so it still works if the account's record
+// of the agent is lost (like minmax's fixed key). Older agents' random keys are found by their hash in the record.
+const flyKeyOf = (email) => `${Buffer.from(email).toString("base64url")}.${mac(`anymcp-fly ${email}`)}`;
+const flyKeyEmail = (k) => {
+  const email = Buffer.from(k.split(".")[0] ?? "", "base64url").toString(), want = Buffer.from(flyKeyOf(email)), got = Buffer.from(k);
+  return email && want.length === got.length && timingSafeEqual(want, got) ? email : null;
+};
 async function anymcpHandoff(email, code) {
-  const conn = await claudeOf(email), token = conn === "ak" ? aiToken() : null, flyKey = randomBytes(32).toString("base64url");
+  const conn = await claudeOf(email), token = conn === "ak" ? aiToken() : null, flyKey = flyKeyOf(email);
   const r = await fetch(`${ANYMCP}/api/handoff`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(60e3),
     body: JSON.stringify({ code, identity_assertion: await flyOf(email), fly: { url: `${BASE}/cloud/anymcp/fly`, key: flyKey }, ...(token ? { claude: { base_url: PROXY, token, model: "sonnet" } } : { connection_id: conn }) }),
@@ -1075,8 +1082,8 @@ const routes = {
   // Spec 35: an anymcp agent fetches the account's current Fly sign-in (Bearer = the fly.key from the handoff) instead of
   // keeping the old one. {dead: <assertion>} reports one Fly rejected; we re-check it with Fly before believing it.
   "POST /cloud/anymcp/fly": async (q, req, res, s, b) => {
-    const k = sha(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-    const email = await anymcpOwner("flyKey", k);
+    const key = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+    const email = flyKeyEmail(key) ?? (await anymcpOwner("flyKey", sha(key)));
     if (!email) return (console.log("anymcp fly: unknown key"), send(res, 401, { error: "Unknown anymcp agent" }));
     const a = await flyOf(email);
     if (b?.dead && b.dead === a && !(await flyDead(email))) await mint(a, true).catch(() => {}); // a rejection marks it dead (whenDead)
