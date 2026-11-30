@@ -354,7 +354,7 @@ function listen(url) {
 <script>
 // Spec 32: anymcp.chat's agent, to manage these sites by chatting. Its bar knows the user from a short JWT of this
 // session; Turn on gives it an MCP token for /mcp, revoked once the agent is off.
-let amJwt, amOn = null, amStarting = false, amStale = false, amSwitched = false;
+let amJwt, amOn = null, amPush = false, amStarting = false, amStale = false, amSwitched = false;
 // After a Claude switch here (Reconnect Claude, or our Claude), the chat agent follows: we are its setup provider,
 // so a fresh in-page handoff moves it to the new Claude. Once per page load, so a failure can't loop.
 function amSync() {
@@ -380,7 +380,9 @@ setup: (x) => api("anymcp/enable", { code: x?.code ?? x }) });
 function amRow() {
   const el = document.getElementById("chatslot");
   if (!el || amOn === null) return;
-  el.innerHTML = `<p class="small acct" title="An agent in a chat bar on this page that lists, sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.">Chat agent: ${amOn ? "on" : "off"}<span><a href="#" id="amtog">${amOn ? "Turn off" : "Turn on"}</a></span></p>`;
+  el.innerHTML = `<p class="small acct" title="An agent in a chat bar on this page that lists, sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.">Chat agent: ${amOn ? "on" : "off"}<span><a href="#" id="amtog">${amOn ? "Turn off" : "Turn on"}</a></span></p>${amOn ? `<p class="small acct"><label><input type="checkbox" id="ampush"${amPush ? " checked" : ""}> Let Agent Keyboard message my chat agent</label></p><p class="small">It tells your chat agent when a setup you started from the chat finishes, and when we answer feedback you sent from it. At most once a day and 4 times a month, using a little of your Claude.</p>` : ""}`;
+  const pb = document.getElementById("ampush");
+  if (pb) pb.onchange = () => { pb.disabled = true; anymcp.push(pb.checked).catch((err) => { pb.checked = !pb.checked; alert(err.message); }).finally(() => (pb.disabled = false)); };
   document.getElementById("amtog").onclick = async (e) => {
     e.preventDefault();
     try {
@@ -397,10 +399,11 @@ async function amEnable() {
 }
 addEventListener("anymcp:enable-request", () => amEnable().catch((err) => { amStarting = false; alert(err.message); }));
 addEventListener("anymcp:status", (e) => {
-  const { on, setup } = e.detail;
+  const { on, setup, push } = e.detail;
   if (on || setup) amStarting = false;
   else if (!amStarting && amOn !== false) api("anymcp/token/revoke", {}).catch(() => {}); // once per turn-off, not every check
-  if (amOn !== on) { amOn = on; amRow(); amSync(); }
+  if (amOn !== on) { amOn = on; amPush = !!push; amRow(); amSync(); }
+  else if (amPush !== !!push) { amPush = !!push; amRow(); }
 });
 addEventListener("anymcp:changed", () => render());
 </script>
