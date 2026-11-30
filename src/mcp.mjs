@@ -6,7 +6,6 @@
 // the Claude code) are pasted on /start, never into the chat.
 
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -27,24 +26,29 @@ async function read(req, limit = 1e6) {
   return Object.fromEntries(new URLSearchParams(s));
 }
 
-export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, send, redirect, mac, load, supabase }) {
-  const FILE = `${DATA}/oauth.json`;
-  let db = null;
-  try { if (existsSync(FILE)) db = JSON.parse(open(readFileSync(FILE, "utf8"))); } catch {}
-  db ??= { clients: {}, access: {}, refresh: {} };
-  db.sites ??= {}; // sha(token) → { login, email, from, talk, manage }: a site agent's grant (spec #16), until switched off
-  const save = () => writeFileSync(FILE, seal(JSON.stringify(db)), { mode: 0o600 });
-  // Spec 32: anymcp's bar on the dashboard. db.users: sha(token) → { login, email }, one MCP token per user, until revoked.
+export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase }) {
+  // The store (spec 34): grants are keyed by sha(token) and sealed; `exp` drops them when they run out.
+  const T = (n, o) => db.table(`cloud_mcp_${n}`, o);
+  const clients = T("clients"); // client_id → a registered OAuth client
+  const access = T("access", { sealed: true }), refresh = T("refresh", { sealed: true }); // → { login, email, client, exp }
+  const sites = T("sites", { sealed: true }); // → { login, email, from, talk, manage }: a site agent's grant (spec #16), until switched off
+  // Spec 32: anymcp's bar on the dashboard. → { login, email }, one MCP token per user, until revoked.
   // Its bar knows the user from an ES256 JWT of the dashboard session, checked against /.well-known/jwks.json.
-  db.users ??= {};
-  if (!db.jwk) (db.jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" })), save();
-  const kid = sha(db.jwk.x).slice(0, 16), jwkPriv = createPrivateKey({ key: db.jwk, format: "jwk" });
+  const users = T("users", { sealed: true });
+  const codes = T("codes", { sealed: true }); // sha(code) → { client, redirect_uri, challenge, login, email, exp }: single use
+  const sent = T("sent"); // relayed messages { site, text, at, job, error }, so read_conversation shows them before the agent picks them up
+  const bars = T("bar", { sealed: true, emailKey: true }); // email → { token, exp }: a Supabase session minted like /cloud/open's handoff
+  const keys = T("keys", { sealed: true });
+  // One signing key for every instance: the first one up makes it.
+  if (!(await keys.get("jwk"))) await keys.add("jwk", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }));
+  const jwk = await keys.get("jwk");
+  const kid = sha(jwk.x).slice(0, 16), jwkPriv = createPrivateKey({ key: jwk, format: "jwk" });
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   function jwt(s) {
     const now = Math.floor(Date.now() / 1000), m = `${b64({ alg: "ES256", typ: "JWT", kid })}.${b64({ iss: BASE, aud: "anymcp", sub: s.login, email: s.email, iat: now, exp: now + 600 })}`;
     return `${m}.${sign("sha256", Buffer.from(m), { key: jwkPriv, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   }
-  const dropUser = (login) => { for (const [h, v] of Object.entries(db.users)) if (v.login === login) delete db.users[h]; };
+  const byEmail = (email) => `email=eq.${encodeURIComponent(email)}`;
   const anymcpJson = {
     name: "Agent Keyboard",
     mcpUrl: `${BASE}/mcp`,
@@ -58,22 +62,15 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
     instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
   };
-  const barTokens = new Map(); // email → { token, exp }: a Supabase session minted like /cloud/open's handoff
-  const sent = new Map(); // site id → [{ text, at, job }]: relayed messages, so read_conversation shows them before the agent picks them up
   // A tool call must answer well inside the proxies in front of /mcp (Netlify, the Sprites gateway): past them the caller
   // gets an empty error even though the message went through. Longer waits continue in get_reply.
   const WAIT = 20e3;
-  const codes = new Map(); // code → { client, redirect_uri, challenge, login, email, exp }
 
   const json = (res, code, body, headers = {}) => (res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", ...CORS, ...headers }), res.end(JSON.stringify(body)));
-  function issue(grant) {
-    const now = Date.now();
-    for (const k of ["access", "refresh"]) for (const [h, v] of Object.entries(db[k])) if (v.exp < now) delete db[k][h];
-    const access = randomBytes(32).toString("base64url"), refresh = randomBytes(32).toString("base64url");
-    db.access[sha(access)] = { ...grant, exp: now + ACCESS_TTL };
-    db.refresh[sha(refresh)] = { ...grant, exp: now + REFRESH_TTL };
-    save();
-    return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL / 1000, refresh_token: refresh, scope: "sites" };
+  async function issue(grant) {
+    const now = Date.now(), a = randomBytes(32).toString("base64url"), r = randomBytes(32).toString("base64url");
+    await Promise.all([access.put(sha(a), { ...grant, exp: now + ACCESS_TTL }), refresh.put(sha(r), { ...grant, exp: now + REFRESH_TTL })]);
+    return { access_token: a, token_type: "Bearer", expires_in: ACCESS_TTL / 1000, refresh_token: r, scope: "sites" };
   }
   const okRedirect = (r) => { try { const x = new URL(r); return x.protocol === "https:" || (x.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(x.hostname)); } catch { return false; } };
   const back = (p, params) => { const x = new URL(p.redirect_uri); for (const [k, v] of Object.entries(params)) if (v != null) x.searchParams.set(k, v); return x.href; };
@@ -92,8 +89,7 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
   };
 
   // The consent screen, after the GitHub sign-in.
-  function consent(res, p, s) {
-    const c = db.clients[p.client_id];
+  function consent(res, p, s, c) {
     const hidden = ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"].map((k) => p[k] != null ? `<input type="hidden" name="${k}" value="${esc(p[k])}">` : "").join("");
     send(res, 200, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Allow access · Agent Keyboard</title>
 <link rel="icon" href="https://agentkeyboard.com/favicon.png"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/cloud/cloud.css"></head>
@@ -108,16 +104,15 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
   return Object.assign(async function handle(req, res, u, s) {
     const path = u.pathname.replace(/\/$/, "");
     if (req.method === "OPTIONS" && (path === "/mcp" || path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-"))) return (res.writeHead(204, { ...CORS, "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS" }), res.end(), true);
-    if (req.method === "GET" && path === "/.well-known/jwks.json") return (json(res, 200, { keys: [{ kty: "EC", crv: "P-256", x: db.jwk.x, y: db.jwk.y, kid, alg: "ES256", use: "sig" }] }), true);
+    if (req.method === "GET" && path === "/.well-known/jwks.json") return (json(res, 200, { keys: [{ kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, kid, alg: "ES256", use: "sig" }] }), true);
     if (req.method === "GET" && path === "/.well-known/anymcp.json") return (json(res, 200, anymcpJson), true);
     if (path.startsWith("/cloud/anymcp/") && ["jwt", "token", "token/revoke"].includes(path.slice(14))) {
       if (!s) return (json(res, 401, { error: "Sign in" }), true);
       if (path.endsWith("/jwt")) return (json(res, 200, { token: jwt(s) }), true);
       if (req.method !== "POST") return (json(res, 405, { error: "POST" }), true);
-      dropUser(s.login);
+      await users.delWhere(byEmail(s.email));
       const token = path.endsWith("/token") ? randomBytes(32).toString("base64url") : null;
-      if (token) db.users[sha(token)] = { login: s.login, email: s.email };
-      save();
+      if (token) await users.put(sha(token), { login: s.login, email: s.email });
       return (json(res, 200, { token }), true);
     }
     if (req.method === "GET" && path.startsWith("/.well-known/oauth-protected-resource")) return (json(res, 200, metaResource), true);
@@ -129,47 +124,45 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
       const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
       if (!uris.length || uris.length > 5 || !uris.every(okRedirect)) return (json(res, 400, { error: "invalid_redirect_uri", error_description: "https redirect URIs (or http on localhost) only" }), true);
       const client = { client_id: randomBytes(16).toString("hex"), client_name: String(b.client_name ?? "").slice(0, 100), redirect_uris: uris, created: Date.now() };
-      db.clients[client.client_id] = client;
-      save();
+      await clients.put(client.client_id, client);
       return (json(res, 201, { ...client, client_id_issued_at: Math.floor(client.created / 1000), token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }), true);
     }
 
     if (path === "/oauth/authorize" && (req.method === "GET" || req.method === "POST")) {
       const p = req.method === "GET" ? Object.fromEntries(u.searchParams) : await read(req, 1e4);
-      const c = db.clients[p.client_id];
+      const c = typeof p.client_id === "string" && (await clients.get(p.client_id));
       if (!c || !c.redirect_uris.includes(p.redirect_uri)) return (send(res, 400, "Unknown app or redirect address. Remove the connector in Claude and add it again.", "text/plain; charset=utf-8"), true);
       if (p.response_type && p.response_type !== "code" || p.code_challenge_method !== "S256" || !p.code_challenge) return (redirect(res, back(p, { error: "invalid_request", error_description: "PKCE S256 required", state: p.state })), true);
-      if (!s || !ghUser(s.login)) return (redirect(res, `/cloud/github/login?next=${encodeURIComponent(`/oauth/authorize?${new URLSearchParams({ ...p, response_type: "code" })}`)}`), true);
-      if (req.method === "GET") return (consent(res, p, s), true);
+      if (!s || !(await ghUser(s.login))) return (redirect(res, `/cloud/github/login?next=${encodeURIComponent(`/oauth/authorize?${new URLSearchParams({ ...p, response_type: "code" })}`)}`), true);
+      if (req.method === "GET") return (consent(res, p, s, c), true);
       if (p.csrf !== mac(`${s.login} ${p.client_id} ${p.redirect_uri} ${p.code_challenge}`)) return (send(res, 403, "This page expired. Start again from Claude.", "text/plain; charset=utf-8"), true);
       if (p.deny) return (redirect(res, back(p, { error: "access_denied", state: p.state })), true);
       const code = randomBytes(32).toString("base64url");
-      codes.set(code, { client: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, login: s.login, email: s.email, exp: Date.now() + CODE_TTL });
+      await codes.put(sha(code), { client: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, login: s.login, email: s.email, exp: Date.now() + CODE_TTL });
       return (redirect(res, back(p, { code, state: p.state, iss: BASE })), true);
     }
 
     if (req.method === "POST" && path === "/oauth/token") {
       const b = await read(req, 1e4);
       if (b.grant_type === "authorization_code") {
-        const c = codes.get(b.code);
-        codes.delete(b.code);
+        const c = typeof b.code === "string" ? await codes.take(sha(b.code)) : undefined; // single use, on any instance
         if (!c || c.exp < Date.now() || c.client !== b.client_id || c.redirect_uri !== b.redirect_uri || sha(String(b.code_verifier ?? "")) !== c.challenge) return (json(res, 400, { error: "invalid_grant" }), true);
         notify(c.email); // pages showing "Connect to Claude" switch to "Manage in Claude"
-        return (json(res, 200, issue({ login: c.login, email: c.email, client: c.client })), true);
+        return (json(res, 200, await issue({ login: c.login, email: c.email, client: c.client })), true);
       }
       if (b.grant_type === "refresh_token") {
-        const h = sha(String(b.refresh_token ?? "")), g = db.refresh[h];
+        const h = sha(String(b.refresh_token ?? "")), g = await refresh.get(h);
         if (!g || g.exp < Date.now() || (b.client_id && b.client_id !== g.client)) return (json(res, 400, { error: "invalid_grant" }), true);
-        delete db.refresh[h];
-        return (json(res, 200, issue({ login: g.login, email: g.email, client: g.client })), true);
+        if (!(await refresh.take(h))) return (json(res, 400, { error: "invalid_grant" }), true); // spent meanwhile (rotating, single use)
+        return (json(res, 200, await issue({ login: g.login, email: g.email, client: g.client })), true);
       }
       return (json(res, 400, { error: "unsupported_grant_type" }), true);
     }
 
     if (path === "/mcp") {
       const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-      const g = tok && (db.access[sha(tok)] ?? db.sites[sha(tok)] ?? db.users[sha(tok)]);
-      if (!g || g.exp < Date.now() || (g.from && !load().some((i) => i.id === g.from && i.email === g.email))) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
+      const h = tok && sha(tok), g = h && ((await access.get(h)) ?? (await sites.get(h)) ?? (await users.get(h)));
+      if (!g || g.exp < Date.now() || (g.from && (await find(g.from))?.email !== g.email)) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
       await fresh(g.login);
       for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
       const server = tools({ login: g.login, email: g.email }, req, g.from ? { from: g.from, talk: g.talk !== false, manage: !!g.manage } : null);
@@ -182,31 +175,30 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
     return false;
   }, {
     /** A grant for `inst`'s own agent (spec #16), replacing any earlier one. Returns the token. */
-    grant(inst, talk, manage) {
-      this.revoke(inst.id);
+    async grant(inst, talk, manage) {
+      await this.revoke(inst.id);
       const token = randomBytes(32).toString("base64url");
-      db.sites[sha(token)] = { login: inst.login, email: inst.email, from: inst.id, talk: !!talk, manage: !!manage };
-      save();
+      await sites.put(sha(token), { login: inst.login, email: inst.email, from: inst.id, talk: !!talk, manage: !!manage });
       return token;
     },
-    // Delete my account: every Claude grant and site-agent grant of this user.
-    forget(login, email) {
-      for (const k of ["access", "refresh"]) for (const [h, v] of Object.entries(db[k])) if (v.login === login) delete db[k][h];
-      for (const [h, v] of Object.entries(db.sites)) if (v.email === email) delete db.sites[h];
-      dropUser(login);
-      save();
+    // Delete my account: every Claude grant, site-agent grant and anymcp token of this user, and their bar session.
+    async forget(login, email) {
+      await Promise.all([access, refresh, sites, users, bars].map((t) => t.delWhere(byEmail(email))));
     },
-    revoke(id) {
-      for (const [h, v] of Object.entries(db.sites)) if (v.from === id) delete db.sites[h];
-      save();
+    async revoke(id) {
+      for (const [h, v] of await sites.rows()) if (v.from === id) await sites.del(h);
     },
     // Whether this user has Claude connected: an unexpired grant to a client that registered as Claude.
-    claude: (login) => Object.values(db.refresh).some((g) => g.login === login && g.exp > Date.now() && /claude/i.test(db.clients[g.client]?.client_name ?? "")),
+    async claude(email) {
+      for (const g of await refresh.all(byEmail(email))) if (/claude/i.test((await clients.get(g.client))?.client_name ?? "")) return true;
+      return false;
+    },
+    tables: [access, refresh, codes, sent, bars], // purged of expired rows hourly
   });
 
   // ---- relay (spec #15): talk to a site's own agent as its owner, through the same API the bar uses ----
   async function barToken(email) {
-    const c = barTokens.get(email);
+    const c = await bars.get(email);
     if (c?.exp > Date.now()) return c.token;
     const l = await fetch(`${supabase.url}/auth/v1/admin/generate_link`, {
       method: "POST",
@@ -220,7 +212,7 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
       body: JSON.stringify({ type: "magiclink", token_hash }),
     }).then((r) => r.json(), () => ({})));
     if (!v?.access_token) throw new Error("Couldn't sign in to the site's bar. Try again in a minute.");
-    barTokens.set(email, { token: v.access_token, exp: Date.now() + (v.expires_in ?? 3600) * 1000 - 120e3 });
+    await bars.put(email, { token: v.access_token, exp: Date.now() + (v.expires_in ?? 3600) * 1000 - 120e3 });
     return v.access_token;
   }
   async function bar(inst, path, init = {}) {
@@ -419,7 +411,7 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
       await call("POST", `/cloud/instances/${id}/uninvite`, { email });
       return text(`Removed ${email}.`);
     });
-    const mine = (id) => load().find((i) => i.id === id && i.email === s.email) ?? Promise.reject(new Error(`No site ${id}. Call list_sites.`));
+    const mine = async (id) => { const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`)); };
     server.registerTool("list_sandboxes", {
       description: "A site's open sandboxes (private copies with their own preview URL and agent): name, preview URL, who made it, last activity. Pass the name as `sandbox` to send_message or read_conversation (get_reply needs only the job id).",
       inputSchema: { site }, annotations: { readOnlyHint: true },
@@ -445,9 +437,10 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
         form.append("photo", await photo(p), "photo");
         attachmentIds.push((await bar(inst, `/sites/${sid(inst, sb)}/uploads`, { method: "POST", body: form })).id);
       }
-      const entry = { text: message, at: Date.now(), job: null };
-      const key = sid(inst, sb);
-      sent.set(key, [...(sent.get(key) ?? []).filter((x) => Date.now() - x.at < 15 * 60e3), entry]);
+      // Kept 15 minutes in cloud_mcp_sent, so read_conversation on any instance shows it until the agent writes it down.
+      const entry = { site: sid(inst, sb), text: message, at: Date.now(), job: null }, entryId = randomUUID();
+      entry.exp = entry.at + 15 * 60e3;
+      await sent.put(entryId, entry);
       // The response is the job's SSE stream; take the job id and detach (the job keeps running).
       // A sleeping Sprite can take longer than WAIT to answer, so don't wait for it past the deadline.
       const jobP = (async () => {
@@ -464,9 +457,11 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
         }
         rd.cancel().catch(() => {});
         if (!job) throw new Error(`${id}: the bar didn't start a job`);
-        return (entry.job = JSON.parse(job).job_id);
+        entry.job = JSON.parse(job).job_id;
+        await sent.put(entryId, entry).catch(() => {});
+        return entry.job;
       })();
-      jobP.catch((e) => (entry.error = e.message));
+      jobP.catch((e) => sent.put(entryId, { ...entry, error: e.message }).catch(() => {}));
       const job = await Promise.race([jobP, new Promise((r) => setTimeout(r, Math.max(0, entry.at + WAIT - Date.now())))]);
       if (!job) return text(`Sent. ${id} is waking up, so its agent hasn't started on it yet. Don't send it again: call read_conversation on ${id} in a minute, which shows the message as queued (with its job id for get_reply) until the reply is in.`);
       return text(await reply(inst, job, Math.max(0, entry.at + WAIT - Date.now())));
@@ -484,7 +479,7 @@ export function mcp({ notify, BASE, DATA, seal, open, ghUser, fresh, dispatch, s
       const inst = await mine(id);
       const { messages } = await bar(inst, `/sites/${sid(inst, sb)}/conversation?limit=${limit}`);
       // Relayed messages the agent hasn't written to its transcript yet (still waking, queued or just starting).
-      const pending = (sent.get(sid(inst, sb)) ?? []).filter((x) => Date.now() - x.at < 15 * 60e3 && !messages.some((m) => m.role === "user" && m.text?.includes(x.text.slice(0, 200))));
+      const pending = (await sent.all(`data->>site=eq.${encodeURIComponent(sid(inst, sb))}`)).filter((x) => !messages.some((m) => m.role === "user" && m.text?.includes(x.text.slice(0, 200))));
       return text([
         ...messages.filter((m) => m.text).map((m) => `${m.role}${m.ts ? ` (${m.ts.slice(0, 16).replace("T", " ")})` : ""}: ${m.text}`),
         ...pending.map((x) => `user (${new Date(x.at).toISOString().slice(0, 16).replace("T", " ")}, ${x.error ? `not delivered: ${x.error}` : `sent, the agent hasn't picked it up yet${x.job ? `; get_reply job ${x.job}` : ""}`}): ${x.text}`),
