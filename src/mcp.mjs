@@ -210,6 +210,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, id, text: text.slice(0, 2000), exp: now() + 600 })}` }, signal: AbortSignal.timeout(300e3),
       }).then((r) => r.json().catch(() => ({ status: r.status }))).then((r) => (console.log("push", login, id, JSON.stringify(r)), r), (e) => console.error("push", login, id, e.message));
     },
+    // Everyone with the anymcp chat on: the GitHub logins behind its tokens (spec 32), once each.
+    async chatUsers() {
+      return [...new Set((await users.rows()).map(([, v]) => v.login).filter(Boolean))];
+    },
     bar, // the secret route forwards a site's key to its Sprite as the owner
     tables: [access, refresh, codes, sent, bars], // purged of expired rows hourly
   });

@@ -615,6 +615,22 @@ async function fileReport(res, mine, f) {
   if (!r.ok) console.error("feedback inbox", report.id, r.status); // kept in cloud_feedback either way
   send(res, 200, { ok: true, id: report.id });
 }
+// News for users' anymcp chat agents: halo's admins POST {id, text}; it goes to everyone with the anymcp chat on. anymcp only
+// passes it to those who turned on "Let agentkeyboard.com message my agent", within its caps (1 a day, 4 in 30 days), and the
+// same id reaches a user once. A pushed turn only reads unless the user lets their agent act on news (pushAuto).
+async function news(req, res) {
+  const want = Buffer.from(env.FEEDBACK_INBOX_SECRET ?? ""), got = Buffer.from(String(req.headers["x-ak-feedback"] ?? ""));
+  if (!want.length || got.length !== want.length || !timingSafeEqual(got, want)) return send(res, 401, { error: "unauthorized" });
+  let raw = "";
+  for await (const c of req) if ((raw += c).length > 10e3) return send(res, 413, { error: "too large" });
+  let f;
+  try { f = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON body required" }); }
+  const id = String(f.id ?? ""), text = typeof f.text === "string" ? f.text.trim() : "";
+  if (!/^[\w.:-]{1,60}$/.test(id) || !text || text.length > 2000) return send(res, 400, { error: "id (1-60 of A-Za-z0-9_.:-) and text (≤2000) required" });
+  const logins = await mcpServer.chatUsers();
+  for (const l of logins) mcpServer.push(l, `news.${id}`, text); // anymcp answers once the agent has read it, so don't wait
+  send(res, 200, { ok: true, users: logins.length });
+}
 // Reply loop (spec 23): halo tells us what happened to a report; we post it into the reporting site's chat.
 async function feedbackReply(req, res) {
   const want = Buffer.from(env.FEEDBACK_INBOX_SECRET ?? ""), got = Buffer.from(String(req.headers["x-ak-feedback"] ?? ""));
@@ -1478,6 +1494,7 @@ createServer(async (req, res) => {
     if (req.method === "POST" && u.pathname === "/cloud/feedback") return await feedback(req, res); // its own 20 KB body cap
     if (req.method === "POST" && u.pathname === "/cloud/wake-at") return await wakeAt(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/feedback-reply") return await feedbackReply(req, res);
+    if (req.method === "POST" && u.pathname === "/cloud/news") return await news(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/handoff") return await sandboxHandoff(req, res);
     await dispatch(req, res, u, s, req.method === "POST" ? await body(req) : null);
   } catch (e) {
