@@ -62,7 +62,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback"],
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings"],
+    pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
     maxBudgetUsd: 1,
