@@ -1060,6 +1060,7 @@ const routes = {
     if (!/^[\w-]{16,128}$/.test(String(b.code ?? ""))) return send(res, 400, { error: "This link is broken. Start again from the app." });
     if (!(await flyOf(s.email)) || !conn || (conn === "ak" && !PAID)) return send(res, 400, { error: "Connect Fly and Claude on your dashboard first" });
     const r = await anymcpHandoff(s.email, b.code);
+    console.log("anymcp handoff", s.email, r.sprite);
     await setAnymcp(s.email, (list) => [...list.filter((x) => x.sprite !== r.sprite), { ...r, at: new Date().toISOString() }]); // a new code for the same agent replaces its Claude
     send(res, 200, { sprite: r.sprite, app: r.app });
   },
@@ -1076,7 +1077,7 @@ const routes = {
   "POST /cloud/anymcp/fly": async (q, req, res, s, b) => {
     const k = sha(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
     const email = await anymcpOwner("flyKey", k);
-    if (!email) return send(res, 401, { error: "Unknown anymcp agent" });
+    if (!email) return (console.log("anymcp fly: unknown key"), send(res, 401, { error: "Unknown anymcp agent" }));
     const a = await flyOf(email);
     if (b?.dead && b.dead === a && !(await flyDead(email))) await mint(a, true).catch(() => {}); // a rejection marks it dead (whenDead)
     if ((await flyDead(email)) || !a) return send(res, 409, { error: "reconnect_fly", reconnect: `${BASE}/start?reconnect=fly` });
