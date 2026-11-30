@@ -383,7 +383,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return text(action === "tag" ? `Added the tag to ${r.path}.` : action === "import-skip" ? (r.path ? "Starting fresh. The site's bar now points at this one." : "Starting fresh.") : action === "pages" ? "Setting up Cloudflare Pages; check list_sites in a minute." : `${id}: ${action} done.${r.warning ? ` ${r.warning}` : ""}`);
     });
     server.registerTool("site_settings", {
-      description: "A site's Advanced settings, as on the dashboard: auto_update (update the Sprite with each Agent Keyboard release), agent_talk (its agent may read and message the user's other sites' agents) and agent_manage (its agent may manage the user's sites, this one too). Omitted fields stay as they are; list_sites shows the current values.",
+      description: "A site's Advanced settings, as on the dashboard: auto_update (update the Sprite with each Agent Keyboard version, and pass our release notes to its agent, which may suggest or prepare changes but never ships them), agent_talk (its agent may read and message the user's other sites' agents) and agent_manage (its agent may manage the user's sites, this one too). Omitted fields stay as they are; list_sites shows the current values.",
       inputSchema: { site, auto_update: z.boolean().optional(), agent_talk: z.boolean().optional(), agent_manage: z.boolean().optional() },
     }, async ({ site: id, auto_update, agent_talk, agent_manage }) => {
       const i = await find(id);
