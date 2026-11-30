@@ -69,6 +69,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     maxBudgetUsd: 1,
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
     pushJwksUrl: `${BASE}/.well-known/anymcp-push-jwks.json`,
+    pushReplies: true, // kind "reply" pushes (a report's reply, a setup's result) reach the user with push off, outside the news caps
     instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
   };
   // A tool call must answer well inside the proxies in front of /mcp (Netlify, the Sprites gateway): past them the caller
@@ -204,10 +205,11 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return false;
     },
     // News for one user's anymcp chat agent (only if they turned push on there; anymcp allows 1 a day, 4 in 30 days).
+    // kind "reply": an answer the user is waiting for, delivered with push off and outside those caps (20 a day; pushAuto never applies).
     // anymcp answers once the agent has read it (a minute or two), so callers don't wait. id: the same one twice is a no-op.
-    push(login, id, text) {
+    push(login, id, text, kind) {
       return fetch(`https://anymcp.chat/api/notify?tenant=${new URL(BASE).host}`, {
-        method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, id, text: text.slice(0, 2000), exp: now() + 600 })}` }, signal: AbortSignal.timeout(300e3),
+        method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, id, text: text.slice(0, 2000), ...(kind && { kind }), exp: now() + 600 })}` }, signal: AbortSignal.timeout(300e3),
       }).then((r) => r.json().catch(() => ({ status: r.status }))).then((r) => (console.log("push", login, id, JSON.stringify(r)), r), (e) => console.error("push", login, id, e.message));
     },
     // Everyone with the anymcp chat on: the GitHub logins behind its tokens (spec 32), once each.

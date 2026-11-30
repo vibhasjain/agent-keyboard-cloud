@@ -131,7 +131,7 @@ const step = (flow, s, extra = {}) => {
   // A setup started from a chat takes minutes (Fly, Claude, the site): tell the chat agent when it ends.
   if (flow.via === "mcp" && flow.sprite && (s === "done" || s === "error")) p.then(() => mcpServer.push(flow.login, `setup.${flow.sprite}.${s}.${Date.now()}`, s === "done"
     ? `Setup of ${flow.sprite} finished: ${extra.result?.url ?? ""}. Call setup_status for what's left (the bar's tag, bringing an older bar over).`
-    : `Setup of ${flow.sprite} failed: ${extra.error}. start_setup tries again.`), () => {});
+    : `Setup of ${flow.sprite} failed: ${extra.error}. start_setup tries again.`, "reply"), () => {});
   return p;
 };
 
@@ -642,7 +642,7 @@ async function feedbackReply(req, res) {
   const report = typeof f.id === "string" && /^fb_[0-9a-f]+$/.test(f.id) ? await feedbacks.get(f.id) : undefined;
   // From the chat agent: the update goes back to it as anymcp news (if the user turned that on; they're emailed either way).
   if (report?.login && !report.instance && typeof f.text === "string" && f.text.trim()) {
-    mcpServer.push(report.login, `${f.id}.${Date.now()}`, `${f.text.slice(0, 1800)}\n\n(Agent Keyboard's reply to the user's report. Tell them; nothing to do unless they ask.)`);
+    mcpServer.push(report.login, `${f.id}.${Date.now()}`, `${f.text.slice(0, 1800)}\n\n(Agent Keyboard's reply to the user's report. Tell them; nothing to do unless they ask.)`, "reply");
     return send(res, 200, { ok: true });
   }
   const inst = report && (await find(report.instance));
