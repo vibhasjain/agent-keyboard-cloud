@@ -328,6 +328,10 @@ async function runFly(flow) {
       if (conn !== (await acct(flow.email)).claude) await setAcct(flow.email, { claude: conn });
       return await runSite(flow);
     }
+    if (flow.claude === "ours" && PAID) { // chosen up front (start_setup claude: "ours")
+      await useOurs(flow.email);
+      return await runSite(flow);
+    }
     step(flow, "claude", { detail: "starting Claude sign-in" });
     const loginUrl = await startLogin(flow.email, flow.assertion, api);
     step(flow, "claude", { loginUrl }); // the code the user pastes continues in runClaude
@@ -1131,8 +1135,9 @@ const routes = {
     if (mine) return send(res, 409, { exists: mine.full_name, error: `You already have a repo called ${mine.full_name}.` });
     if (limited(s.email)) return send(res, 429, { error: "Too many attempts. Try again in an hour." });
     let repo = null, domain = null, name = null;
+    const ours = b.claude === "ours" && PAID ? "ours" : undefined;
     if (b.account === true) {
-      const flow = { email: s.email, login: s.login }; // Fly and Claude only; the site is picked after
+      const flow = { email: s.email, login: s.login, claude: ours }; // Fly and Claude only; the site is picked after
       await step(flow, "fly", { detail: "registering with Fly" });
       runFly(flow);
       return send(res, 200, await flowView(flow));
@@ -1145,7 +1150,7 @@ const routes = {
     } else {
       name = slug(String(b.name ?? "my-site"));
     }
-    const flow = { email: s.email, login: s.login, repo, domain, name, via: b.via === "mcp" ? "mcp" : undefined, sprite: spriteName(slug(repo ? repo.split("/")[1] : name)) };
+    const flow = { email: s.email, login: s.login, repo, domain, name, via: b.via === "mcp" ? "mcp" : undefined, claude: ours, sprite: spriteName(slug(repo ? repo.split("/")[1] : name)) };
     if (flow.sprite === LOGIN || flow.sprite.startsWith("ak-anymcp-") || (await find(flow.sprite))) return send(res, 409, { error: `You already have ${flow.sprite}. Manage it from the dashboard, or pick another repo or name.` });
     await step(flow, "fly", { detail: "registering with Fly" });
     runFly(flow);
@@ -1320,7 +1325,7 @@ async function dispatch(req, res, u, s, b) {
       (updating ?? Promise.resolve()).then(tick); // after any pass already running (it may have used the old version)
       return send(res, 202, "updating", "text/plain");
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|mcp|email|email-remove|import|import-skip)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|mcp|email|email-remove|import|import-skip|secret)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1335,6 +1340,15 @@ async function dispatch(req, res, u, s, b) {
       if (m[2] === "import") { // the notes-only fallback page, with the user's session on the old instance
         if (!inst.previous || typeof b?.bearer !== "string") return send(res, 400, { error: "Nothing to bring over" });
         return send(res, 200, await runImport(inst, { bearer: b.bearer }));
+      }
+      // A key for the site's agent (an anymcp secret card): straight to its Sprite as the owner, never logged.
+      if (m[2] === "secret") {
+        const name = String(b?.name ?? ""), value = String(b?.value ?? "").trim();
+        if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) return send(res, 400, { error: "The key's name must be A-Z, 0-9 and _ (starting with a letter)" });
+        if (/^(CLOUDFLARE_|ANTHROPIC_|CLAUDE_|AK_)|^(RESEND_API_KEY|EMAIL_FROM)$/.test(name)) return send(res, 400, { error: `${name} is set by Agent Keyboard itself` });
+        if (!value || value.length > 8192) return send(res, 400, { error: "Paste the key (up to 8 KB)" });
+        await mcpServer.bar(inst, `/sites/${inst.siteId}/secrets`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
+        return send(res, 200, { saved: name });
       }
       if (m[2] === "mcp") {
         await siteMcp(inst, b?.talk === true, b?.manage === true);

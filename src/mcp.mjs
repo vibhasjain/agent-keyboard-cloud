@@ -56,7 +56,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email"],
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key"],
+    secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
     maxBudgetUsd: 1,
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
@@ -193,6 +194,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       for (const g of await refresh.all(byEmail(email))) if (/claude/i.test((await clients.get(g.client))?.client_name ?? "")) return true;
       return false;
     },
+    bar, // the secret route forwards a site's key to its Sprite as the owner
     tables: [access, refresh, codes, sent, bars], // purged of expired rows hourly
   });
 
@@ -283,7 +285,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       if (!f?.step) return "No setup in progress. Call start_setup.";
       if (f.step === "error") return `Setup failed: ${f.error}. Call start_setup to try again.`;
       if (f.step === "fly" && f.userCode) return `Step: connect Fly.io. Ask the user to open ${f.verifyUrl}, sign in to Fly (or sign up), and enter the code ${f.userCode} if asked. Then call setup_status.`;
-      if (f.step === "claude") return `${f.error ? `${f.error}\n` : ""}Step: sign in to Claude. Ask the user to open ${BASE}/start in their browser: it has the Claude sign-in link and a box for the code Claude shows. They paste that code there, never in this chat. Then call setup_status.`;
+      if (f.step === "claude") return `${f.error ? `${f.error}\n` : ""}Step: sign in to Claude. Ask the user to open ${BASE}/start in their browser: it has the Claude sign-in link and a box for the code Claude shows. They paste that code there, never in this chat.${f.loginUrl ? ` In a chat with secret cards, instead have them open ${f.loginUrl}, sign in, and ask for the code it shows with \`\`\`secret CLAUDE_CODE setup (hint: the code Claude shows after you sign in).` : ""} Then call setup_status.`;
       if (f.step === "done") {
         const r = f.result;
         return [
@@ -315,7 +317,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     const find = async (id) => (await sites()).find((i) => i.id === id) ?? Promise.reject(new Error(`No site ${id}. Call list_sites.`));
 
     const server = new McpServer({ name: "agent-keyboard", version: "1.0.0" }, {
-      instructions: agent ? `These tools reach the user's Agent Keyboard sites. You are the agent of site ${agent.from}. list_sites lists them all.${agent.talk ? " read_conversation shows another site's recent conversation; send_message asks that site's own agent for a change (it edits and ships that site's repo); with a sandbox name (list_sandboxes) they reach that sandbox's agent instead, this site's own sandboxes included." : ""}${agent.manage ? " You may restart, update or delete sites (this one included: restarting or updating it ends your turn), manage their domains and teammates: confirm anything destructive with the user first." : ""}` : `Agent Keyboard puts a prompt bar on a website; a Claude Code session behind it edits the site's repo and ships. These tools set it up and manage it for the signed-in user, the same as ${BASE}/start and ${BASE}/dashboard. To change a site itself, use send_message: it goes to that site's own agent, like typing in its bar (or to one of its sandboxes' agents: list_sandboxes) (get_reply waits for longer edits; read_conversation shows the history). Setup order: connect_cloudflare, list_repos, start_setup, then setup_status until done (it says what the user does at each step). Never ask the user to paste a token, password or code into the chat: those go on ${BASE}/start.`,
+      instructions: agent ? `These tools reach the user's Agent Keyboard sites. You are the agent of site ${agent.from}. list_sites lists them all.${agent.talk ? " read_conversation shows another site's recent conversation; send_message asks that site's own agent for a change (it edits and ships that site's repo); with a sandbox name (list_sandboxes) they reach that sandbox's agent instead, this site's own sandboxes included." : ""}${agent.manage ? " You may restart, update or delete sites (this one included: restarting or updating it ends your turn), manage their domains and teammates: confirm anything destructive with the user first." : ""}` : `Agent Keyboard puts a prompt bar on a website; a Claude Code session behind it edits the site's repo and ships. These tools set it up and manage it for the signed-in user, the same as ${BASE}/start and ${BASE}/dashboard. To change a site itself, use send_message: it goes to that site's own agent, like typing in its bar (or to one of its sandboxes' agents: list_sandboxes) (get_reply waits for longer edits; read_conversation shows the history). Setup order: connect_cloudflare, list_repos, start_setup, then setup_status until done (it says what the user does at each step). Never ask the user to paste a token, password or code into the chat: those go on ${BASE}/start, or in a chat with secret cards, in a card. To give a site a key (Stripe, Supabase, any API), ask with \`\`\`secret NAME <site id>, then send_message the site's agent that the key is saved as $NAME (it reads new keys from its settings.json env). site_keys lists a site's key names.`,
     });
 
     if (agent) {
@@ -336,7 +338,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("connect_cloudflare", { description: "Check the Cloudflare connection (required: sites are hosted on Cloudflare Pages in the user's own account). If missing, returns the page where the user pastes their token.", annotations: { readOnlyHint: true } }, async () => {
       const me = await call("GET", "/cloud/me");
       if (me.cloudflare) return text(`Cloudflare is connected (${me.cloudflare}).`);
-      return text(`Not connected yet. Ask the user to open ${BASE}/start in their browser (signing in with GitHub if asked): it links to Cloudflare's pre-filled token form and has the box to paste the token. They paste it there, never in this chat. Then call connect_cloudflare again.`);
+      return text(`Not connected yet. Ask the user to open ${BASE}/start in their browser (signing in with GitHub if asked): it links to Cloudflare's pre-filled token form and has the box to paste the token. They paste it there, never in this chat. In a chat with secret cards, ask with \`\`\`secret CLOUDFLARE_API_TOKEN account instead, hint: ${me.cloudflareTokenUrl} (Create token, then copy it). Then call connect_cloudflare again.`);
     });
     server.registerTool("start_setup", {
       description: "Set up Agent Keyboard for a repo (or a new starter site): a Sprite in the user's Fly account, signed in to their Claude plan, hosted on Cloudflare Pages. Returns the first step; then call setup_status.",
@@ -344,8 +346,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         repo: z.string().optional().describe("owner/name from list_repos. Omit to create a new starter site."),
         domain: z.string().optional().describe("The repo's live domain if it already deploys somewhere. Omit to stage: the bar works on a preview and ships when told."),
         name: z.string().optional().describe("Name for a new starter site (no repo)."),
+        claude: z.enum(["mine", "ours"]).optional().describe("mine (default): the user signs in to their own Claude plan. ours: Agent Keyboard's Claude, paid from credit, when whoami shows billing."),
       },
-    }, async ({ repo, domain, name }) => text(describe(await call("POST", "/cloud/start", repo ? { repo, domain, via: "mcp" } : { name, via: "mcp" }))));
+    }, async ({ repo, domain, name, claude }) => text(describe(await call("POST", "/cloud/start", { ...(repo ? { repo, domain } : { name }), claude, via: "mcp" }))));
     server.registerTool("setup_status", { description: "Where the setup in progress is, and what the user should do next.", annotations: { readOnlyHint: true } }, async () => text(describe(await call("GET", "/cloud/start"))));
     server.registerTool("list_sites", { description: "The user's Agent Keyboard sites: status, repo, URLs, hosting and domain. its_agent says what THAT site's own agent may do to the other sites; it doesn't limit messaging that site, which works for any of them.", annotations: { readOnlyHint: true } }, async () =>
       text((await sites()).map((i) => ({
@@ -377,7 +380,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("connect_resend", { description: "Check the Resend connection (needed for setup_email; connected once for all sites, like Cloudflare). If missing, returns the page where the user pastes their key.", annotations: { readOnlyHint: true } }, async () => {
       const me = await call("GET", "/cloud/me");
       if (me.resend) return text(`Resend is connected (${me.resend}).`);
-      return text(`Not connected yet. Ask the user to open ${BASE}/dashboard, open Advanced on a site with its own domain, and turn on "Allow it to send email from …": at resend.com (free), API Keys → Create API key, named Agent Keyboard, Full access; then paste it there, never in this chat. Then call connect_resend again.`);
+      return text(`Not connected yet. Ask the user to open ${BASE}/dashboard, open Advanced on a site with its own domain, and turn on "Allow it to send email from …": at resend.com (free), API Keys → Create API key, named Agent Keyboard, Full access; then paste it there, never in this chat. In a chat with secret cards, ask with \`\`\`secret RESEND_API_KEY account instead, hint: resend.com → API Keys → Create (Full access). Then call connect_resend again.`);
     });
     server.registerTool("setup_email", { description: "Let a site send email from its own domain: the bar emails @mentioned teammates, and the site's agent can send email for the site. Needs an active custom domain and Resend connected (connect_resend). Adds the domain to Resend and its DNS records in Cloudflare, and gives the site a key that can only send from that domain.", inputSchema: { site } }, async ({ site: id }) => {
       const i = await find(id);
@@ -484,6 +487,14 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         ...messages.filter((m) => m.text).map((m) => `${m.role}${m.ts ? ` (${m.ts.slice(0, 16).replace("T", " ")})` : ""}: ${m.text}`),
         ...pending.map((x) => `user (${new Date(x.at).toISOString().slice(0, 16).replace("T", " ")}, ${x.error ? `not delivered: ${x.error}` : `sent, the agent hasn't picked it up yet${x.job ? `; get_reply job ${x.job}` : ""}`}): ${x.text}`),
       ].join("\n\n") || "No messages yet.");
+    });
+    server.registerTool("site_keys", { description: "The names of a site's saved keys (its agent's env), never the values. Add one with a secret card (```secret NAME <site id>).", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => {
+      const inst = await mine(id), { env = [] } = await bar(inst, `/sites/${inst.siteId}/secrets`);
+      return text(env.length ? env.join(", ") : `${id} has no saved keys.`);
+    });
+    server.registerTool("remove_site_key", { description: "Delete one of a site's saved keys. Its agent loses it from the next message.", inputSchema: { site, name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/) }, annotations: { destructiveHint: true } }, async ({ site: id, name }) => {
+      const inst = await mine(id), { removed } = await bar(inst, `/sites/${inst.siteId}/secrets/${name}`, { method: "DELETE" });
+      return text(removed ? `Removed ${name} from ${id}.` : `${id} has no key ${name}.`);
     });
     server.registerTool("open_site", { description: "A link that opens the site already signed in to the bar (in a browser signed in at agentkeyboard.com).", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => text(`Open ${open((await find(id)).id)} to use the bar on it.`));
     return server;

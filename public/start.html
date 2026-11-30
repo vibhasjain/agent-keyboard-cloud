@@ -206,6 +206,15 @@ let amJwt;
 window.anymcp = Object.assign(window.anymcp || {}, { token: async () => {
   if (!amJwt || amJwt.exp < Date.now() + 60e3) { const r = await fetch("/cloud/anymcp/jwt"); amJwt = r.ok ? { t: (await r.json()).token, exp: Date.now() + 600e3 } : null; }
   return amJwt?.t ?? null;
+},
+// anymcp's secret cards: a key typed in the chat comes here, never through the model.
+secret: async ({ name, scope, value }) => {
+  if (name === "CLOUDFLARE_API_TOKEN") await api("cloudflare", { token: value });
+  else if (name === "RESEND_API_KEY") await api("resend", { key: value });
+  else if (name === "CLAUDE_CODE") await api("start/claude", { code: value });
+  else if (/^[\w-]+$/.test(scope ?? "")) return void await api("instances/" + scope + "/secret", { name, value });
+  else throw new Error("Which site is this key for? Ask again with the site's id.");
+  render();
 }, setup: (x) => api("anymcp/enable", { code: x?.code ?? x }) });
 addEventListener("anymcp:enable-request", () => api("anymcp/token", {}).then(({ token }) => anymcp.enable(token), (err) => alert(err.message)));
 </script>
