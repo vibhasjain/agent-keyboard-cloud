@@ -43,11 +43,17 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   if (!(await keys.get("jwk"))) await keys.add("jwk", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }));
   const jwk = await keys.get("jwk");
   const kid = sha(jwk.x).slice(0, 16), jwkPriv = createPrivateKey({ key: jwk, format: "jwk" });
+  // anymcp's app push: a separate key, published at /.well-known/anymcp-push-jwks.json, lets us message users' chat agents.
+  if (!(await keys.get("push"))) await keys.add("push", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }));
+  const pjwk = await keys.get("push");
+  const pkid = sha(pjwk.x).slice(0, 16), pPriv = createPrivateKey({ key: pjwk, format: "jwk" });
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  function jwt(s) {
-    const now = Math.floor(Date.now() / 1000), m = `${b64({ alg: "ES256", typ: "JWT", kid })}.${b64({ iss: BASE, aud: "anymcp", sub: s.login, email: s.email, iat: now, exp: now + 600 })}`;
-    return `${m}.${sign("sha256", Buffer.from(m), { key: jwkPriv, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
-  }
+  const signed = (k, key, claims) => {
+    const m = `${b64({ alg: "ES256", typ: "JWT", kid: k })}.${b64(claims)}`;
+    return `${m}.${sign("sha256", Buffer.from(m), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+  };
+  const now = () => Math.floor(Date.now() / 1000);
+  const jwt = (s) => signed(kid, jwkPriv, { iss: BASE, aud: "anymcp", sub: s.login, email: s.email, iat: now(), exp: now() + 600 });
   const byEmail = (email) => `email=eq.${encodeURIComponent(email)}`;
   const anymcpJson = {
     name: "Agent Keyboard",
@@ -56,11 +62,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key"],
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback"],
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
     maxBudgetUsd: 1,
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
+    pushJwksUrl: `${BASE}/.well-known/anymcp-push-jwks.json`,
     instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
   };
   // A tool call must answer well inside the proxies in front of /mcp (Netlify, the Sprites gateway): past them the caller
@@ -106,6 +113,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     const path = u.pathname.replace(/\/$/, "");
     if (req.method === "OPTIONS" && (path === "/mcp" || path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-"))) return (res.writeHead(204, { ...CORS, "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS" }), res.end(), true);
     if (req.method === "GET" && path === "/.well-known/jwks.json") return (json(res, 200, { keys: [{ kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, kid, alg: "ES256", use: "sig" }] }), true);
+    if (req.method === "GET" && path === "/.well-known/anymcp-push-jwks.json") return (json(res, 200, { keys: [{ kty: "EC", crv: "P-256", x: pjwk.x, y: pjwk.y, kid: pkid, alg: "ES256", use: "sig" }] }), true);
     if (req.method === "GET" && path === "/.well-known/anymcp.json") return (json(res, 200, anymcpJson), true);
     if (path.startsWith("/cloud/anymcp/") && ["jwt", "token", "token/revoke"].includes(path.slice(14))) {
       if (!s) return (json(res, 401, { error: "Sign in" }), true);
@@ -193,6 +201,13 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     async claude(email) {
       for (const g of await refresh.all(byEmail(email))) if (/claude/i.test((await clients.get(g.client))?.client_name ?? "")) return true;
       return false;
+    },
+    // News for one user's anymcp chat agent (only if they turned push on there; anymcp allows 1 a day, 4 in 30 days).
+    // anymcp answers once the agent has read it (a minute or two), so callers don't wait. id: the same one twice is a no-op.
+    push(login, id, text) {
+      return fetch(`https://anymcp.chat/api/notify?tenant=${new URL(BASE).host}`, {
+        method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, id, text: text.slice(0, 2000), exp: now() + 600 })}` }, signal: AbortSignal.timeout(300e3),
+      }).then((r) => r.json().catch(() => ({ status: r.status }))).then((r) => (console.log("push", login, id, JSON.stringify(r)), r), (e) => console.error("push", login, id, e.message));
     },
     bar, // the secret route forwards a site's key to its Sprite as the owner
     tables: [access, refresh, codes, sent, bars], // purged of expired rows hourly
@@ -488,6 +503,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         ...pending.map((x) => `user (${new Date(x.at).toISOString().slice(0, 16).replace("T", " ")}, ${x.error ? `not delivered: ${x.error}` : `sent, the agent hasn't picked it up yet${x.job ? `; get_reply job ${x.job}` : ""}`}): ${x.text}`),
       ].join("\n\n") || "No messages yet.");
     });
+    server.registerTool("send_feedback", {
+      description: "Send the Agent Keyboard team a bug report or idea from the user. Draft it with them (a clear title, what happened, what they expected, the site if any), show it, and send after their Yes. They get an email with its id, and an update here when it's fixed or decided.",
+      inputSchema: { title: z.string().min(1).max(120), body: z.string().min(1).max(20000), site: site.optional() },
+    }, async ({ title, body, site: id }) => text(`Sent as ${(await call("POST", "/cloud/feedback/send", { title, body, site: id })).id}.`));
     server.registerTool("site_keys", { description: "The names of a site's saved keys (its agent's env), never the values. Add one with a secret card (```secret NAME <site id>).", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => {
       const inst = await mine(id), { env = [] } = await bar(inst, `/sites/${inst.siteId}/secrets`);
       return text(env.length ? env.join(", ") : `${id} has no saved keys.`);

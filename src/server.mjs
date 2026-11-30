@@ -126,7 +126,14 @@ function saveFlow(flow) {
   return p;
 }
 const setFlow = (flow, v) => (Object.assign(flow, v), saveFlow(flow));
-const step = (flow, s, extra = {}) => setFlow(flow, { step: s, detail: "", error: null, ...extra });
+const step = (flow, s, extra = {}) => {
+  const p = setFlow(flow, { step: s, detail: "", error: null, ...extra });
+  // A setup started from a chat takes minutes (Fly, Claude, the site): tell the chat agent when it ends.
+  if (flow.via === "mcp" && flow.sprite && (s === "done" || s === "error")) p.then(() => mcpServer.push(flow.login, `setup.${flow.sprite}.${s}.${Date.now()}`, s === "done"
+    ? `Setup of ${flow.sprite} finished: ${extra.result?.url ?? ""}. Call setup_status for what's left (the bar's tag, bringing an older bar over).`
+    : `Setup of ${flow.sprite} failed: ${extra.error}. start_setup tries again.`), () => {});
+  return p;
+};
 
 // Fly and Claude are connected once per account, like Cloudflare, and shared by every site:
 // one Claude connector for all the user's ak-* Sprites. Users from before keep their newest site's.
@@ -594,10 +601,14 @@ async function feedback(req, res) {
   try { f = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON body required" }); }
   const str = (v, n) => (typeof v === "string" ? v : "").slice(0, n);
   if (!str(f.title, 1).trim() || !str(f.body, 1).trim()) return send(res, 400, { error: "title and body required" });
+  await fileReport(res, `data->>instance=eq.${encodeURIComponent(inst.id)}`, { instance: inst.id, site: str(f.site, 100) || inst.siteId, owner: inst.email, title: str(f.title, 120), body: str(f.body, 20e3), page: str(f.page, 300), sender: str(f.sender, 200) });
+}
+// A report from a site's agent, or (no instance) from the user's chat agent on /start or /dashboard (the send_feedback tool).
+async function fileReport(res, mine, f) {
   const day = new Date().toISOString().slice(0, 10);
-  if ((await feedbacks.all(`data->>instance=eq.${encodeURIComponent(inst.id)}&at=gte.${day}`)).length >= 20) return send(res, 429, { error: "20 reports a day per site; try again tomorrow" });
-  const report = { id: `fb_${randomBytes(6).toString("hex")}`, instance: inst.id, site: str(f.site, 100) || inst.siteId, owner: inst.email, at: new Date().toISOString(), title: str(f.title, 120), body: str(f.body, 20e3), page: str(f.page, 300), sender: str(f.sender, 200) };
-  await feedbacks.put(report.id, { ...report, email: inst.email });
+  if ((await feedbacks.all(`${mine}&at=gte.${day}`)).length >= 20) return send(res, 429, { error: "20 reports a day; try again tomorrow" });
+  const report = { id: `fb_${randomBytes(6).toString("hex")}`, at: new Date().toISOString(), ...f };
+  await feedbacks.put(report.id, { ...report, email: f.owner });
   const r = await fetch(env.FEEDBACK_INBOX_URL ?? "https://agent-keyboard.fly.dev/sites/halo/feedback-inbox", {
     method: "POST", headers: { "Content-Type": "application/json", "x-ak-feedback": env.FEEDBACK_INBOX_SECRET ?? "" }, body: JSON.stringify(report), signal: AbortSignal.timeout(20e3),
   }).catch((e) => ({ ok: false, status: e.message }));
@@ -613,6 +624,11 @@ async function feedbackReply(req, res) {
   let f;
   try { f = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON body required" }); }
   const report = typeof f.id === "string" && /^fb_[0-9a-f]+$/.test(f.id) ? await feedbacks.get(f.id) : undefined;
+  // From the chat agent: the update goes back to it as anymcp news (if the user turned that on; they're emailed either way).
+  if (report?.login && !report.instance && typeof f.text === "string" && f.text.trim()) {
+    mcpServer.push(report.login, `${f.id}.${Date.now()}`, `${f.text.slice(0, 1800)}\n\n(Agent Keyboard's reply to the user's report. Tell them; nothing to do unless they ask.)`);
+    return send(res, 200, { ok: true });
+  }
   const inst = report && (await find(report.instance));
   if (!inst || typeof f.text !== "string" || !f.text.trim()) return send(res, 404, { error: "unknown report" });
   // Say whether this site already runs the fix, so its agent doesn't check too early.
@@ -1117,6 +1133,13 @@ const routes = {
     const [list, gu, a, cf, rs, fly, conn, claude, flow] = await Promise.all([mine(s.email), ghUser(s.login), acct(s.email), cfs.get(s.email), resends.get(s.email), flyOf(s.email), claudeOf(s.email), mcpServer.claude(s.email), flows.get(s.email).then(flowView)]);
     const inst = list[0], dead = !!a.flyDead;
     send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!gu, installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), claudeAccount: !!conn, cloudflare: accountLabel(cf?.accountName), resend: rs?.label ?? null, fly: !!fly && !dead, flyDead: dead, claudeSignIn: !!conn, cloudflareTokenUrl: TOKEN_URL, claude, billing: PAID ? { ours: conn === "ak", credit: a.credit ?? 0, month: a.month?.m === new Date().toISOString().slice(0, 7) ? a.month.spent : 0, free: !a.freeGiven && FREE, topups: TOPUPS } : null, anymcp: (a.anymcp ?? []).length > 0, events: eventsUrl(s.email), flow });
+  },
+  "POST /cloud/feedback/send": async (q, req, res, s, b) => {
+    if (!s) return send(res, 401, { error: "Sign in" });
+    const str = (v, n) => (typeof v === "string" ? v : "").slice(0, n);
+    if (!str(b.title, 1).trim() || !str(b.body, 1).trim()) return send(res, 400, { error: "title and body required" });
+    const inst = b.site && (await find(String(b.site)));
+    await fileReport(res, `data->>owner=eq.${encodeURIComponent(s.email)}&data->>instance=is.null`, { instance: null, login: s.login, site: inst?.email === s.email ? inst.siteId : "(chat on agentkeyboard.com)", owner: s.email, title: str(b.title, 120), body: str(b.body, 20e3), page: "/dashboard (chat agent)", sender: s.email });
   },
   "GET /cloud/repos": async (q, req, res, s) => {
     const u = s && (await ghUser(s.login));
