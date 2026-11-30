@@ -388,7 +388,7 @@ function amRow() {
   document.getElementById("amtog").onclick = async (e) => {
     e.preventDefault();
     try {
-      if (amOn) { if (confirm("Turn off the chat agent? This deletes its Sprite, its chat and its Claude sign-in.")) await anymcp.disable(); return; }
+      if (amOn) { if (confirm("Turn off the chat agent? This deletes its Sprite, its chat and its Claude sign-in.")) { const r = await anymcp.disable(); if (r?.left) alert(`The chat agent is off, but its Sprite ${r.left} may still be on your Fly account. Delete it there if it is.`); } return; }
       anymcp.offer(true); // undoes the bar's "Don't show again"
       await amEnable();
     } catch (err) { amStarting = false; alert(err.message); }
