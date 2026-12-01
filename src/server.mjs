@@ -725,20 +725,21 @@ every("wake", 60e3, async () => {
     fetch(`${SERVER}/health`, { signal: AbortSignal.timeout(120e3) }).catch((e) => console.error("cron wake", SERVER, e.message));
   }
 }, 30e3);
-// Auto-update (on unless the owner turned it off): hourly, each Sprite behind the latest version reinstalls,
-// skipping any that is running a job (a Claude CLI turn) so nothing is cut off; it tries again in 5 minutes.
+// Auto-update (on unless the owner turned it off): hourly, every Sprite behind the latest version reinstalls at once
+// (in parallel; mint() shares one token per account), skipping any that is running a job (a Claude CLI turn) so
+// nothing is cut off; it tries again in 5 minutes.
 async function autoUpdate() {
   const version = await latest();
   let busy = false;
-  for (const inst of (await load()).filter((i) => i.autoUpdate !== false && i.version !== version)) {
+  await Promise.all((await load()).filter((i) => i.autoUpdate !== false && i.version !== version).map(async (inst) => {
     try {
       const fk = feedbackKey(inst);
       const { out } = await sprites(await mint(open(inst.assertion))).exec(inst.id, `if cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q 'output-forma[t] stream-json'; then echo AK_BUSY; else ${fk.cmd}${liveUrlCmd(inst)}${INSTALL}; fi`);
-      if (out.includes("AK_BUSY")) { busy = true; console.log("autoupdate", inst.id, "busy, retrying in 5 min"); continue; }
+      if (out.includes("AK_BUSY")) { busy = true; console.log("autoupdate", inst.id, "busy, retrying in 5 min"); return; }
       await patch(inst.id, { ref: REF, version, feedback: fk.hash });
       console.log("autoupdate", inst.id, version);
     } catch (e) { console.error("autoupdate", inst.id, e.message); }
-  }
+  }));
   if (busy) setTimeout(tick, 300e3).unref(); // a busy Sprite gets another try soon, not at the next hourly pass
   await releaseNotes(version);
 }
