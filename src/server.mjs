@@ -722,7 +722,7 @@ function wake(inst) {
     .finally(() => waking.delete(inst.id));
 }
 every("wake", 60e3, async () => {
-  for (const inst of (await load()).filter((i) => i.wakeAt && Date.parse(i.wakeAt) <= Date.now())) wake(inst);
+  for (const inst of await load(`data->>wakeAt=lte.${encodeURIComponent(new Date().toISOString())}`)) wake(inst); // only the due rows (indexed: schema.sql); same-format UTC ISO strings sort as times
   const s = await states.get("wake:server");
   if (s && Date.parse(s.at) <= Date.now() && (await states.take("wake:server"))) {
     console.log("cron wake", SERVER); // any request starts its machine; it runs the due slot within a tick and reports the next
