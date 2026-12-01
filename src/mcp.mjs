@@ -70,6 +70,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
     pushJwksUrl: `${BASE}/.well-known/anymcp-push-jwks.json`,
     pushReplies: true, // kind "reply" pushes (a report's reply, a setup's result) reach the user with push off, outside the news caps
+    tools: { allow: [{ custom: true }] }, // anymcp's Tools & skills view: users may connect any MCP URL or SKILL.md to their chat agent (sign-ins stay on their Sprite)
     instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
   };
   // A tool call must answer well inside the proxies in front of /mcp (Netlify, the Sprites gateway): past them the caller
