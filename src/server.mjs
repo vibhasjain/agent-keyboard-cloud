@@ -701,10 +701,14 @@ async function wakeAt(req, res) {
   send(res, 200, { ok: true });
   if (at !== null && at <= Date.now()) wake({ ...inst, wakeAt: iso }); // a turn left with no viewer: now, not at the next pass
 }
-const WAKE = `exec 9>/tmp/ak-wake.lock; flock -n 9 || exit 0; set -a; . ~/ak.env; set +a; m=POST; f=0; for i in $(seq 480); do ` +
-  `if r=$(curl -sf -m 60 -X $m -H "x-ak-internal: $AK_INTERNAL_SECRET" localhost:8080/wake); then m=GET; f=0; case $r in *'"busy":true'*) ;; *) break;; esac; ` +
+// w prints while its request runs: POST /wake waits for the whole cron cycle, and a silent watcher let the Sprite pause
+// within a second of waking, so minmax.page's 9:00 and 10:00 slots only ran once someone opened the site (2026-12-01).
+const WAKE = `exec 9>/tmp/ak-wake.lock; flock -n 9 || exit 0; set -a; . ~/ak.env; set +a; ` +
+  `w(){ curl -sf -m 60 -X $1 -H "x-ak-internal: $AK_INTERNAL_SECRET" localhost:8080/wake >/tmp/ak-wake.out & while kill -0 $! 2>/dev/null; do echo .; sleep 2; done; wait $!; }; ` +
+  `m=POST; f=0; for i in $(seq 480); do ` +
+  `if w $m; then r=$(cat /tmp/ak-wake.out); m=GET; f=0; case $r in *'"busy":true'*) ;; *) break;; esac; ` +
   `elif cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q 'output-forma[t] stream-json'; then f=0; else f=$((f+1)); [ $f -ge 28 ] && break; fi; ` +
-  `echo .; sleep 15; done; curl -sf -m 60 -X POST -H "x-ak-internal: $AK_INTERNAL_SECRET" localhost:8080/wake >/dev/null; true`; // the last cycle reports the next slot
+  `echo .; sleep 15; done; w POST; true`; // the last cycle reports the next slot
 const waking = new Set();
 function wake(inst) {
   if (waking.has(inst.id)) return;
