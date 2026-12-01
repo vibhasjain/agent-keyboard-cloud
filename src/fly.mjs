@@ -88,6 +88,18 @@ export function sprites({ sprites_api, sprites_token }) {
     connections: () => call("GET", "/oauth/connections").then((d) => d.connections ?? d.data ?? d),
     removeConnection: (id) => call("DELETE", `/oauth/connections/${id}`),
     setPolicy: (id, namePrefix) => call("PUT", `/oauth/connections/${id}`, { access_policy: { name_prefix: namePrefix } }),
+    /** Start `bash -c script` as a detachable session and disconnect once it exists; it keeps running on the
+     *  Sprite (and, while it prints, keeps the Sprite awake) up to maxRun after we leave. */
+    detach(name, script, { maxRun = "3h" } = {}) {
+      const q = new URLSearchParams([["cmd", "bash"], ["cmd", "-c"], ["cmd", script], ["max_run_after_disconnect", maxRun]]);
+      const ws = new WebSocket(`${sprites_api.replace(/^http/, "ws")}/sprites/${name}/exec?${q}`, { headers: { Authorization: `Bearer ${sprites_token}` } });
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => (ws.close(), reject(new Error(`detach on ${name}: no session after 60 s`))), 60e3);
+        ws.onmessage = (m) => typeof m.data === "string" && m.data.includes('"session_info"') && (clearTimeout(t), ws.close(), resolve());
+        ws.onerror = (e) => (clearTimeout(t), reject(new Error(`detach on ${name}: ${e.message ?? "websocket error"}`)));
+        ws.onclose = () => (clearTimeout(t), reject(new Error(`detach on ${name}: closed before the session started`)));
+      });
+    },
     /** Run `bash -lc script` on the Sprite. Returns { out, code }; throws on a non-zero exit. */
     async exec(name, script, { timeoutMs = 15 * 60_000 } = {}) {
       const q = new URLSearchParams([["cmd", "bash"], ["cmd", "-lc"], ["cmd", script]]);

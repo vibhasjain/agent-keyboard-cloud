@@ -673,8 +673,11 @@ async function toSite(inst, route, body) {
   return Number(out.trim().split("\n").pop());
 }
 // Spec 30: a sleeping Sprite's cron timer sleeps too. Each Sprite reports when its next slot is due
-// (every few minutes while awake); at that time we wake it with an exec that stays open past the bar's
-// boot grace and first tick (7 min), then while a job runs (up to 1 h), so the Sprite stays up for the run.
+// (every few minutes while awake, and "now" while a job is queued or running); at that time we start a detached
+// watcher session on it and disconnect. A Sprite runs while a detachable session prints, so the watcher prints a
+// heartbeat through the bar's boot grace and first tick (7 min), then while a Claude turn runs and 30 s after (its commit and push; up to 2 h; the
+// Sprite's next "now" starts another), and exits. It lives on the Sprite, so a cloud restart doesn't end it; a lock
+// keeps one per Sprite. (Spec 39; a held-open exec ended after ~5 min and died with the cloud process.)
 // The Agent Keyboard server itself (FEEDBACK_INBOX_URL's host) stops when idle too: it reports its slots with the
 // feedback inbox secret, and we wake it with a request then.
 const SERVER = new URL(env.FEEDBACK_INBOX_URL ?? "https://agent-keyboard.fly.dev/sites/halo/feedback-inbox").origin;
@@ -696,15 +699,17 @@ async function wakeAt(req, res) {
   if (inst.wakeAt !== iso) await patch(inst.id, { wakeAt: iso });
   send(res, 200, { ok: true });
 }
-const WAKE = `sleep 420; for i in $(seq 120); do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q 'output-forma[t] stream-json' || break; sleep 30; done; true`;
+const WAKE = `exec 9>/tmp/ak-wake.lock; flock -n 9 || exit 0; for i in $(seq 14); do echo .; sleep 30; done; m=0; for i in $(seq 240); do if cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q 'output-forma[t] stream-json'; then m=0; else m=$((m+1)); [ $m -ge 2 ] && break; fi; echo .; sleep 30; done; true`;
 const waking = new Set();
 every("wake", 60e3, async () => {
   for (const inst of (await load()).filter((i) => i.wakeAt && Date.parse(i.wakeAt) <= Date.now() && !waking.has(i.id))) {
     waking.add(inst.id);
-    await patch(inst.id, { wakeAt: undefined }); // once awake it reports its next slot
     console.log("cron wake", inst.id);
-    (async () => sprites(await mint(open(inst.assertion))).exec(inst.id, WAKE, { timeoutMs: 75 * 60e3 }))()
-      .catch((e) => console.error("cron wake", inst.id, e.message))
+    (async () => {
+      await sprites(await mint(open(inst.assertion))).detach(inst.id, WAKE);
+      await patch(inst.id, (cur) => (cur.wakeAt === inst.wakeAt ? { wakeAt: undefined } : {})); // once awake it reports its next slot
+    })()
+      .catch((e) => console.error("cron wake", inst.id, e.message)) // wakeAt stays, so the next pass tries again
       .finally(() => waking.delete(inst.id));
   }
   const s = await states.get("wake:server");
