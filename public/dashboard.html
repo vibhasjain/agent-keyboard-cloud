@@ -64,7 +64,8 @@ const held = (i) => i.previous && !["done", "skipped"].includes(i.migrate?.state
 let timer;
 
 // Teammates: people who can sign in to this site's bar. Inviting returns a single-use join link to send them.
-const team = (i) => `<form class="team"><label for="tm-${esc(i.id)}">Teammates</label>${(i.team ?? []).map((e) => `<div class="meta">${esc(e)} <button type="button" class="icon" data-email="${esc(e)}" title="Remove ${esc(e)}" aria-label="Remove ${esc(e)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>`).join("")}<div class="row"><input id="tm-${esc(i.id)}" type="email" placeholder="name@example.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="btn ghost">Invite</button></div></form>`;
+const TEAM_STATE = { invited: "invited, hasn't joined yet", "waiting on GitHub": "waiting to accept GitHub's invite", active: "" };
+const team = (i) => `<form class="team"><label for="tm-${esc(i.id)}">Teammates</label>${(i.team ?? []).map((t) => `<div class="meta"><img src="https://github.com/${esc(t.login)}.png?size=40" alt="" width="20" height="20" style="border-radius:50%;vertical-align:middle"> @${esc(t.login)}${TEAM_STATE[t.state] ? ` <span class="small">· ${esc(TEAM_STATE[t.state])}</span>` : ""} <button type="button" class="icon" data-login="${esc(t.login)}" title="Remove @${esc(t.login)}" aria-label="Remove @${esc(t.login)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>`).join("")}<div class="row"><input id="tm-${esc(i.id)}" type="text" placeholder="GitHub username" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="tmw-${esc(i.id)}"><button class="btn ghost">Invite</button></div><p class="small" id="tmw-${esc(i.id)}">Inviting adds them to ${esc(i.repo)} on GitHub with write access: they can create, push to and delete branches, push to the main branch and merge pull requests there, with or without the bar.</p></form>`;
 
 // Cloudflare Pages hosting (spec #13): where the site is served, its previews and sandboxes.
 function hosting(i, me) {
@@ -233,24 +234,24 @@ async function render(note) {
     rsWire();
   });
   $app.querySelectorAll("form.team").forEach((f) => {
-    const id = f.closest(".inst").dataset.id, btn = f.querySelector("button:not([data-email])");
+    const id = f.closest(".inst").dataset.id, btn = f.querySelector("button:not([data-login])");
     const fail = (err) => { f.querySelector(".err")?.remove(); f.insertAdjacentHTML("beforeend", `<p class="err">${esc(err.message)}</p>`); };
     f.onsubmit = async (e) => {
       e.preventDefault();
-      const email = f.querySelector("input").value;
       btn.disabled = true; btn.textContent = "Inviting…";
       try {
-        const { link } = await api(`instances/${id}/invite`, { email });
+        const { link, login, github } = await api(`instances/${id}/invite`, { github: f.querySelector("input").value });
         await render();
-        $app.querySelector(`.inst[data-id="${CSS.escape(id)}"] form.team`)?.insertAdjacentHTML("beforeend", `<p class="small">Send ${esc(email)} this link. It signs them in to the bar once, on one device, within 7 days. To sign them in somewhere else, invite them again.</p><pre>${esc(link)}</pre><div class="row"><button type="button" class="btn ghost copy">Copy link</button></div>`);
+        const next = github === "invited" ? `GitHub has emailed @${login} an invite to the repo. ` : "";
+        $app.querySelector(`.inst[data-id="${CSS.escape(id)}"] form.team`)?.insertAdjacentHTML("beforeend", `<p class="small">${esc(next)}Send @${esc(login)} this link: they sign in with GitHub${github === "invited" ? ", accept the repo invite," : ""} and get the bar. It works once, within 7 days.</p><pre>${esc(link)}</pre><div class="row"><button type="button" class="btn ghost copy">Copy link</button></div>`);
         const c = $app.querySelector(`.inst[data-id="${CSS.escape(id)}"] .copy`);
         if (c) c.onclick = () => navigator.clipboard.writeText(link).then(() => (c.textContent = "Copied"), () => {});
       } catch (err) { btn.disabled = false; btn.textContent = "Invite"; fail(err); }
     };
-    f.querySelectorAll("button[data-email]").forEach((x) => (x.onclick = async () => {
-      if (!await ask(`Remove ${x.dataset.email}? They can no longer use the bar on this site.`)) return;
+    f.querySelectorAll("button[data-login]").forEach((x) => (x.onclick = async () => {
+      if (!await ask(`Remove @${x.dataset.login}? They can no longer use the bar on this site. They stay on the repo on GitHub.`)) return;
       x.disabled = true;
-      try { await api(`instances/${id}/uninvite`, { email: x.dataset.email }); render(`Removed ${x.dataset.email}.`); }
+      try { await api(`instances/${id}/uninvite`, { github: x.dataset.login }); render(`Removed @${x.dataset.login}.`); }
       catch (err) { x.disabled = false; fail(err); }
     }));
   });

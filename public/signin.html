@@ -27,8 +27,9 @@
 </main>
 <script>
 // ?next=start comes from /start: GitHub then walks a new user through installing the app.
-const n = new URLSearchParams(location.search).get("next") ?? "", next = n === "start" || n === "/anymcp" ? n : "dashboard";
+const n = new URLSearchParams(location.search).get("next") ?? "", join = /^\/cloud\/join\/[\w-]{20,}$/.test(n), next = n === "start" || n === "/anymcp" || join ? n : "dashboard";
 document.getElementById("go").href = "/cloud/github/login?next=" + encodeURIComponent(next);
+if (join) document.querySelector(".card p").textContent = "You were invited to edit a site with Agent Keyboard. Sign in with the GitHub account you were invited as.";
 if (next === "start") document.getElementById("go").insertAdjacentHTML("beforebegin", '<p class="small">GitHub then asks where to install Agent Keyboard. If your site\'s repo is in an organization, pick that organization. You can add more accounts later.</p>');
 </script>
 <script src="https://agent-keyboard.fly.dev/widget.js" data-site="halo" data-accent="rainbow" data-theme="dark" data-summon="signed-out" defer></script>

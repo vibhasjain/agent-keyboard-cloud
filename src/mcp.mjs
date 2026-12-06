@@ -378,7 +378,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         site: i.id, name: i.siteId, status: i.status, repo: i.repo,
         url: i.customDomain?.status === "active" ? `https://${i.customDomain.host}` : i.pages?.live ?? i.url,
         hosting: i.pages?.state === "live" ? "Cloudflare Pages" : i.pages?.state ? `Cloudflare Pages: ${i.pages.state}${i.pages.error ? ` (${i.pages.error})` : ""}` : "not on Pages",
-        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: i.team ?? [], auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
+        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state})`), auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
       }))));
     server.registerTool("site_action", {
       description: "restart or update a site's Sprite, (re)host it on Cloudflare Pages (pages), commit the bar's script tag to its index.html (tag), start fresh instead of bringing an older bar's notes over (import-skip), or delete it (removes the Sprite and its Claude connector from the user's Fly account, and the Cloudflare deploy workflow, secret and variables and the Resend sending key we added; the repo's code stays, and the website stays up unless offline: true).",
@@ -429,13 +429,13 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       await call("POST", `/cloud/instances/${id}/domain-remove`, {});
       return text("Removed. Its DNS record stays; delete it at the DNS provider if it's no longer needed.");
     });
-    server.registerTool("invite_teammate", { description: "Let someone use the bar on a site. Returns a single-use join link (7 days) that signs them in on one device; give it to the user to send them. Inviting the same email again makes a new link.", inputSchema: { site, email: z.string().describe("The teammate's email") } }, async ({ site: id, email }) => {
-      const { link } = await call("POST", `/cloud/instances/${id}/invite`, { email });
-      return text(`Invited ${email}. Send them this link (it works once, on one device, within 7 days): ${link}`);
+    server.registerTool("invite_teammate", { description: "Let someone use the bar on a site, by GitHub username. Adds them to the site's repo on GitHub with write access (GitHub emails them an invite) and returns a single-use join link (7 days): they sign in with GitHub and get the bar. Give the link to the user to send them. Tell the user they can then push, branch and merge on the repo with or without the bar.", inputSchema: { site, github: z.string().describe("The teammate's GitHub username") } }, async ({ site: id, github }) => {
+      const r = await call("POST", `/cloud/instances/${id}/invite`, { github });
+      return text(`Invited @${r.login}. ${r.github === "invited" ? "GitHub emailed them an invite to the repo; they accept it, then " : "They "}open this link and sign in with GitHub (it works once, within 7 days): ${r.link}\nThey now have write access to the repo on GitHub: they can create, push to and delete branches, push to the main branch and merge pull requests, with or without the bar.`);
     });
-    server.registerTool("remove_teammate", { description: "Stop someone from using the bar on a site.", inputSchema: { site, email: z.string() }, annotations: { destructiveHint: true } }, async ({ site: id, email }) => {
-      await call("POST", `/cloud/instances/${id}/uninvite`, { email });
-      return text(`Removed ${email}.`);
+    server.registerTool("remove_teammate", { description: "Stop someone from using the bar on a site (they stay on the repo on GitHub).", inputSchema: { site, github: z.string().describe("Their GitHub username") }, annotations: { destructiveHint: true } }, async ({ site: id, github }) => {
+      await call("POST", `/cloud/instances/${id}/uninvite`, { github });
+      return text(`Removed @${github.replace(/^@/, "")} from the bar. They're still on the repo on GitHub.`);
     });
     const mine = async (id) => { const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`)); };
     server.registerTool("list_sandboxes", {

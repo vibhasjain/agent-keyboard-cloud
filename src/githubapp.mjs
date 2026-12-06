@@ -2,6 +2,7 @@
 // one-click manifest flow that creates the App itself. Credentials come from env
 // (GH_APP_*) or from <DATA_DIR>/github-app.json written by the manifest flow.
 
+import { createSign } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const API = "https://api.github.com";
@@ -92,4 +93,33 @@ export async function userRepos(token, installations) {
     for (const r of d.repositories) out.push({ full_name: r.full_name, homepage: r.homepage || "" });
   }
   return out;
+}
+
+// ---- spec 40: teammates are repo collaborators. Calls made as the App on the site's repo (installation token),
+// so they work when the owner's 8-hour user token has lapsed.
+function appJwt() {
+  const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), now = Math.floor(Date.now() / 1000);
+  const head = `${b({ alg: "RS256", typ: "JWT" })}.${b({ iat: now - 60, exp: now + 540, iss: app.id })}`;
+  return `${head}.${createSign("RSA-SHA256").update(head).sign(app.pem, "base64url")}`;
+}
+async function repoToken(fullName) {
+  const { id } = await gh(appJwt(), "GET", `/repos/${fullName}/installation`).catch((e) => Promise.reject(e.status === 404 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't reach ${fullName}. Add that repo to the app on GitHub (Settings → Applications), then try again.`), { code: 400 }) : e));
+  return (await gh(appJwt(), "POST", `/app/installations/${id}/access_tokens`, { repositories: [fullName.split("/")[1]] })).token;
+}
+/** A public GitHub user by login: { id, login }, or null. */
+export const githubUser = (login) => gh(null, "GET", `/users/${encodeURIComponent(login)}`).then((u) => ({ id: u.id, login: u.login }), (e) => (e.status === 404 ? null : Promise.reject(e)));
+/** May `login` push to the repo? true for write, maintain or admin. */
+export async function canPush(fullName, login) {
+  const p = await gh(await repoToken(fullName), "GET", `/repos/${fullName}/collaborators/${encodeURIComponent(login)}/permission`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+  return ["admin", "maintain", "write"].includes(p?.permission);
+}
+/** Add `login` with push. "added" when they're already on it, "invited" when GitHub sent them an invite, "denied" when the
+ *  App can't add people there (an org that only lets admins invite). */
+export async function addCollaborator(fullName, login) {
+  const token = await repoToken(fullName);
+  const res = await fetch(`${API}/repos/${fullName}/collaborators/${encodeURIComponent(login)}`, { method: "PUT", headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" }, body: JSON.stringify({ permission: "push" }) });
+  if (res.status === 201) return "invited";
+  if (res.status === 204) return "added";
+  if ([403, 404, 422].includes(res.status)) return console.error("collaborator", fullName, login, res.status, (await res.text()).slice(0, 200)), "denied";
+  throw new Error(`github collaborators: ${res.status}`);
 }

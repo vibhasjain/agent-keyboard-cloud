@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
-import { appReady, authorizeUrl, createdFromManifest, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
+import { addCollaborator, appReady, authorizeUrl, canPush, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
@@ -1089,7 +1089,8 @@ const routes = {
     send(res, 200, readFileSync(new URL("dashboard.html", PAGES)), "text/html; charset=utf-8");
   },
   "GET /signin": async (q, req, res, s) => {
-    if (s && (await ghUser(s.login))) return redirect(res, q.get("next") === "start" ? "/start" : "/dashboard");
+    const join = /^\/cloud\/join\/[\w-]{20,}$/.test(q.get("next") ?? "") && q.get("next");
+    if (s && (await ghUser(s.login))) return redirect(res, join || (q.get("next") === "start" ? "/start" : "/dashboard"));
     send(res, 200, readFileSync(new URL("signin.html", PAGES)), "text/html; charset=utf-8");
   },
   "GET /anymcp": async (q, req, res, s) => {
@@ -1153,7 +1154,7 @@ const routes = {
     if (!appReady()) return send(res, 503, { error: "GitHub App not set up yet" });
     const state = randomBytes(16).toString("hex");
     const n = q.get("next") ?? "";
-    await states.put(state, { next: n === "dashboard" || n.startsWith("/oauth/authorize?") || n === "/anymcp" ? n : "start", exp: Date.now() + 3600e3 });
+    await states.put(state, { next: n === "dashboard" || n.startsWith("/oauth/authorize?") || n === "/anymcp" || /^\/cloud\/join\/[\w-]{20,}$/.test(n) ? n : "start", exp: Date.now() + 3600e3 });
     redirect(res, authorizeUrl(state));
   },
   // OAuth callback, and the App's post-install redirect (which also carries a code).
@@ -1407,17 +1408,28 @@ async function dispatch(req, res, u, s, b) {
       if (!sb || !anon) return send(res, 200, importDone({ error: `${new URL(origin).host} is an older Agent Keyboard. Update it first (tell its bar "update yourself"), then try again.` }), "text/html; charset=utf-8");
       return send(res, 200, oldSignIn(inst, sb, anon), "text/html; charset=utf-8");
     }
-    // A teammate's join link: single-use, 7 days. Signs them in to the bar on that site.
+    // A teammate's join link (spec 40): single-use, 7 days. They sign in with the invited GitHub account, we check they can
+    // push to the repo, then add them to the Sprite's allow-list and sign them in to the bar.
     const j = u.pathname.match(/^\/cloud\/join\/([\w-]{20,})$/);
     if (req.method === "GET" && j) {
-      const h = createHash("sha256").update(j[1]).digest("base64url");
-      const found = (await load()).find((i) => i.joins?.[h]);
-      // Spent inside the update: if two instances get the same link at once, only one signs in.
-      let join;
-      const inst = found && (await patch(found.id, (c) => { join = c.joins?.[h]; const { [h]: _, ...rest } = c.joins ?? {}; return { joins: rest }; }));
-      if (!join) return send(res, 410, "This invite link was already used or has expired. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
-      if (join.exp < Date.now() || !inst.team?.includes(join.email)) return send(res, 410, "This invite link has expired. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
-      return redirect(res, await handoff(inst, join.email));
+      const h = createHash("sha256").update(j[1]).digest("base64url"), page = (t) => send(res, 200, page("Join a site on Agent Keyboard", t), "text/html; charset=utf-8");
+      const found = (await load()).find((i) => i.joins?.[h]), join = found?.joins[h];
+      if (!join || join.exp < Date.now() || !found.team?.some((t) => t.id === join.id)) return send(res, 410, "This invite link was already used or has expired. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
+      if (!s) return redirect(res, `/signin?next=${encodeURIComponent(u.pathname)}`);
+      const me = await githubUser(s.login);
+      if (me?.id !== join.id) return page(`<p>This invite is for <b>@${escH(join.login)}</b>, and you're signed in as <b>@${escH(s.login)}</b>.</p><p>Sign out, then open the link again and sign in to GitHub as @${escH(join.login)}.</p><div class="row"><button class="btn" onclick="fetch('/cloud/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button></div>`);
+      if (!(await canPush(found.repo, s.login))) return page(`<p>First accept the invite to <b>${escH(found.repo)}</b> on GitHub. You can use the bar as soon as you can push to it.</p><div class="row"><a class="btn" href="https://github.com/${escH(found.repo)}/invitations" target="_blank" rel="noopener">Accept on GitHub</a><a class="btn ghost" href="${escH(u.pathname)}">I've accepted</a></div><p class="small">No invite there? Ask whoever invited you to give you write access to ${escH(found.repo)}.</p>`);
+      // Spent inside the update: if two tabs open the same link at once, only one signs in.
+      let ok = false;
+      const inst = await patch(found.id, (c) => {
+        ok = !!c.joins?.[h];
+        const { [h]: _, ...rest } = c.joins ?? {};
+        return { joins: rest, team: (c.team ?? []).map((t) => (t.id === join.id ? { ...t, login: s.login, email: s.email, state: "active", checkedAt: Date.now() } : t)) };
+      });
+      if (!ok) return send(res, 410, "This invite link was already used. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
+      await barAccount(s.email);
+      await teamOnSprite(inst, s.email, true);
+      return redirect(res, await handoff(inst, s.email));
     }
     // agent-keyboard's deploy workflow pings this after each server/widget push and each published release, so Sprites update
     // (and get the release note) now, not at the next hourly pass.
@@ -1457,19 +1469,32 @@ async function dispatch(req, res, u, s, b) {
         await siteMcp(inst, b?.talk === true, b?.manage === true);
         return send(res, 200, { ok: true });
       }
+      // Spec 40: a teammate is a GitHub user with push on the site's repo. Inviting adds them as a collaborator (as the App)
+      // and makes a single-use 7-day join link; joining signs them in with GitHub and checks that access.
       if (m[2] === "invite" || m[2] === "uninvite") {
-        const email = String(b?.email ?? "").trim().toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return send(res, 400, { error: "Type an email like name@example.com" });
-        if (email === inst.email) return send(res, 400, { error: "That's you, the owner" });
-        const add = m[2] === "invite";
-        if (add) await barAccount(email);
-        await teamOnSprite(inst, email, add);
-        const team = (inst.team ?? []).filter((e) => e !== email).concat(add ? [email] : []);
-        const now = Date.now(), joins = Object.fromEntries(Object.entries(inst.joins ?? {}).filter(([, v]) => v.exp > now && v.email !== email));
-        const token = add && randomBytes(24).toString("base64url");
-        if (token) joins[createHash("sha256").update(token).digest("base64url")] = { email, exp: now + 7 * 864e5 };
-        await patch(inst.id, { team, joins });
-        return send(res, 200, add ? { ok: true, link: `${BASE}/cloud/join/${token}` } : { ok: true });
+        const login = String(b?.github ?? "").trim().replace(/^@/, "");
+        if (!/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(login)) return send(res, 400, { error: "Type a GitHub username like octocat" });
+        if (login.toLowerCase() === inst.login.toLowerCase()) return send(res, 400, { error: "That's you, the owner" });
+        const same = (t) => t.login.toLowerCase() === login.toLowerCase();
+        if (m[2] === "uninvite") {
+          const t = (inst.team ?? []).find(same);
+          if (t?.email) await teamOnSprite(inst, t.email, false);
+          await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => !same(x)), joins: Object.fromEntries(Object.entries(c.joins ?? {}).filter(([, v]) => !same(v))) }));
+          return send(res, 200, { ok: true });
+        }
+        const gu = await githubUser(login);
+        if (!gu) return send(res, 400, { error: `There's no GitHub user @${login}` });
+        const added = (await canPush(inst.repo, gu.login)) ? "added" : await addCollaborator(inst.repo, gu.login);
+        if (added === "denied") return send(res, 400, { error: `Agent Keyboard can't add people to ${inst.repo}. Ask an admin of ${inst.repo.split("/")[0]} to give @${gu.login} write access, then invite them again.` });
+        const token = randomBytes(24).toString("base64url"), now = Date.now();
+        await patch(inst.id, (c) => {
+          const old = (c.team ?? []).find(same);
+          return {
+            team: (c.team ?? []).filter((x) => !same(x)).concat({ ...old, login: gu.login, id: gu.id, state: old?.state === "active" ? "active" : added === "invited" ? "waiting on GitHub" : "invited" }),
+            joins: { ...Object.fromEntries(Object.entries(c.joins ?? {}).filter(([, v]) => v.exp > now && !same(v))), [createHash("sha256").update(token).digest("base64url")]: { login: gu.login, id: gu.id, exp: now + 7 * 864e5 } },
+          };
+        });
+        return send(res, 200, { ok: true, login: gu.login, github: added, link: `${BASE}/cloud/join/${token}` });
       }
       if (m[2] === "tag") {
         const gu = await ghUser(s.login);
