@@ -98,14 +98,18 @@ function setSession(res, s) {
   res.setHeader("Set-Cookie", `akc=${v}.${mac(v)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure}`);
 }
 const resendKey = async (email) => { const r = await resends.get(email); return r && open(r.key); };
-const ghUser = async (login) => { const u = await users.get(login); return u && u.exp > Date.now() ? u : null; };
-const keep = (u) => ({ token: u.token, exp: Date.now() + (u.expiresIn ?? 8 * 3600) * 1000 - 60e3, refresh: u.refresh, refreshExp: u.refresh && Date.now() + (u.refreshExpiresIn ?? 15552000) * 1000 - 60e3 });
+const ghUser = async (login) => { const u = await users.get(login); return u && u.tokenExp > Date.now() ? u : null; };
+// The row's exp (when the store drops it) is the refresh token's, so an expired user token is still there to refresh.
+const keep = (u) => {
+  const tokenExp = Date.now() + (u.expiresIn ?? 8 * 3600) * 1000 - 60e3;
+  return { token: u.token, tokenExp, refresh: u.refresh, exp: u.refresh ? Date.now() + (u.refreshExpiresIn ?? 15552000) * 1000 - 60e3 : tokenExp };
+};
 // An expired GitHub user token is swapped for a new one with its refresh token, so sign-ins (and MCP connectors) last.
 // (Refresh tokens are single use: if two instances race, GitHub refuses the second and the first one's token is kept.)
 const refreshing = new Map();
 async function fresh(login) {
   const u = await users.get(login);
-  if (!u || u.exp > Date.now() || !u.refresh || !(u.refreshExp > Date.now())) return;
+  if (!u || u.tokenExp > Date.now() || !u.refresh) return;
   if (!refreshing.has(login)) refreshing.set(login, refreshUser(u.refresh).then((t) => users.update(login, (cur) => ({ ...cur, ...keep(t) })), (e) => console.error("refresh", login, e.message)).finally(() => refreshing.delete(login)));
   await refreshing.get(login);
 }
