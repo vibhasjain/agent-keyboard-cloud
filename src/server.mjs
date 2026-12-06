@@ -1260,7 +1260,9 @@ const routes = {
     if (!s) return send(res, 200, { signedIn: false, app: appReady() });
     const [list, gu, a, cf, rs, fly, conn, claude, flow] = await Promise.all([mine(s.email), ghUser(s.login), acct(s.email), cfs.get(s.email), resends.get(s.email), flyOf(s.email), claudeOf(s.email), mcpServer.claude(s.email), flows.get(s.email).then(flowView)]);
     const inst = list[0], dead = !!a.flyDead;
-    send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!gu, installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), claudeAccount: !!conn, cloudflare: accountLabel(cf?.accountName), resend: rs?.label ?? null, fly: !!fly && !dead, flyDead: dead, claudeSignIn: !!conn, cloudflareTokenUrl: TOKEN_URL, claude, billing: PAID ? { ours: conn === "ak", credit: a.credit ?? 0, month: a.month?.m === new Date().toISOString().slice(0, 7) ? a.month.spent : 0, free: !a.freeGiven && FREE, topups: TOPUPS } : null, anymcp: (a.anymcp ?? []).length > 0, events: eventsUrl(s.email), flow });
+    // Their own sites, or ones shared with them or they're invited to: /start offers Cancel back to the dashboard.
+    const hasSites = !!list.length || (await sharedWith(s.email)).length > 0 || (await invitedAs(s.login)).length > 0;
+    send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!gu, installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), hasSites, claudeAccount: !!conn, cloudflare: accountLabel(cf?.accountName), resend: rs?.label ?? null, fly: !!fly && !dead, flyDead: dead, claudeSignIn: !!conn, cloudflareTokenUrl: TOKEN_URL, claude, billing: PAID ? { ours: conn === "ak", credit: a.credit ?? 0, month: a.month?.m === new Date().toISOString().slice(0, 7) ? a.month.spent : 0, free: !a.freeGiven && FREE, topups: TOPUPS } : null, anymcp: (a.anymcp ?? []).length > 0, events: eventsUrl(s.email), flow });
   },
   "POST /cloud/feedback/send": async (q, req, res, s, b) => {
     if (!s) return send(res, 401, { error: "Sign in" });
