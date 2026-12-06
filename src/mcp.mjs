@@ -13,7 +13,7 @@ import { z } from "zod";
 // A site agent (spec #16) gets the relay tools; the manage tools only when allowed; never the setup tools.
 const SITE_TOOLS = ["whoami", "list_sites", "domain_status"]; // with either switch
 const TALK_TOOLS = ["read_conversation", "send_message", "get_reply", "list_sandboxes"];
-const MANAGE_TOOLS = ["site_action", "add_domain", "remove_domain", "invite_teammate", "remove_teammate"];
+const MANAGE_TOOLS = ["site_action", "add_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
 const ACCESS_TTL = 3600e3, REFRESH_TTL = 90 * 864e5, CODE_TTL = 5 * 60e3;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const sha = (s) => createHash("sha256").update(s).digest("base64url");
@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
@@ -378,7 +378,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         site: i.id, name: i.siteId, status: i.status, repo: i.repo,
         url: i.customDomain?.status === "active" ? `https://${i.customDomain.host}` : i.pages?.live ?? i.url,
         hosting: i.pages?.state === "live" ? "Cloudflare Pages" : i.pages?.state ? `Cloudflare Pages: ${i.pages.state}${i.pages.error ? ` (${i.pages.error})` : ""}` : "not on Pages",
-        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state})`), auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
+        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state}${t.review ? ", needs review" : ""})`), auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
       }))));
     server.registerTool("site_action", {
       description: "restart or update a site's Sprite, (re)host it on Cloudflare Pages (pages), commit the bar's script tag to its index.html (tag), start fresh instead of bringing an older bar's notes over (import-skip), or delete it (removes the Sprite and its Claude connector from the user's Fly account, and the Cloudflare deploy workflow, secret and variables and the Resend sending key we added; the repo's code stays, and the website stays up unless offline: true).",
@@ -429,9 +429,13 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       await call("POST", `/cloud/instances/${id}/domain-remove`, {});
       return text("Removed. Its DNS record stays; delete it at the DNS provider if it's no longer needed.");
     });
-    server.registerTool("invite_teammate", { description: "Let someone use the bar on a site, by GitHub username. Adds them to the site's repo on GitHub with write access (GitHub emails them an invite) and returns a single-use join link (7 days): they sign in with GitHub and get the bar. Give the link to the user to send them. Tell the user they can then push, branch and merge on the repo with or without the bar.", inputSchema: { site, github: z.string().describe("The teammate's GitHub username") } }, async ({ site: id, github }) => {
-      const r = await call("POST", `/cloud/instances/${id}/invite`, { github });
+    server.registerTool("invite_teammate", { description: "Let someone use the bar on a site, by GitHub username. Adds them to the site's repo on GitHub with write access (GitHub emails them an invite) and returns a single-use join link (7 days): they sign in with GitHub and get the bar. Give the link to the user to send them. Tell the user they can then push, branch and merge on the repo with or without the bar.", inputSchema: { site, github: z.string().describe("The teammate's GitHub username"), review: z.boolean().optional().describe("Needs review: their changes are built in a sandbox that only the owner or a teammate without review can publish. Off by default.") } }, async ({ site: id, github, review }) => {
+      const r = await call("POST", `/cloud/instances/${id}/invite`, { github, ...(review === undefined ? {} : { review }) });
       return text(`Invited @${r.login}. ${r.github === "invited" ? "GitHub emailed them an invite to the repo; they accept it, then " : "They "}open this link and sign in with GitHub (it works once, within 7 days): ${r.link}\nThey now have write access to the repo on GitHub: they can create, push to and delete branches, push to the main branch and merge pull requests, with or without the bar.`);
+    });
+    server.registerTool("update_teammate", { description: "Turn Needs review on or off for a teammate. On: every change they ask for is built in a sandbox, and only the owner or a teammate without review can publish it to live (they're told in the site's chat).", inputSchema: { site, github: z.string().describe("Their GitHub username"), review: z.boolean() } }, async ({ site: id, github, review }) => {
+      await call("POST", `/cloud/instances/${id}/review`, { github, review });
+      return text(`@${github.replace(/^@/, "")} ${review ? "now needs review: their changes go to a sandbox for the owner or a teammate to publish" : "no longer needs review"}.`);
     });
     server.registerTool("remove_teammate", { description: "Stop someone from using the bar on a site. With from_repo they're also taken off the site's repo on GitHub (ask the user; off by default).", inputSchema: { site, github: z.string().describe("Their GitHub username"), from_repo: z.boolean().optional() }, annotations: { destructiveHint: true } }, async ({ site: id, github, from_repo }) => {
       await call("POST", `/cloud/instances/${id}/uninvite`, { github, fromRepo: from_repo === true });

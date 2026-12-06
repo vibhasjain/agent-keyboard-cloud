@@ -1042,8 +1042,9 @@ async function removeEmail(inst, wanted = false) {
   await patch(inst.id, { mail: null, mailWanted: wanted });
 }
 /** Add or remove a teammate on the Sprite's bar allow-list (the server rereads it within 10 s). */
-async function teamOnSprite(inst, email, add) {
-  const js = `const fs=require("fs"),p=(process.env.AGENT_DATA_DIR||"/data")+"/agent-keyboard/allowed-emails.json",e=${JSON.stringify(email)};let l=[];try{l=JSON.parse(fs.readFileSync(p,"utf8"))}catch{}if(!Array.isArray(l))l=[];l=l.filter(x=>(typeof x==="string"?x:x&&x.email||"").toLowerCase()!==e);${add ? "l.push(e);" : ""}fs.mkdirSync(require("path").dirname(p),{recursive:true});fs.writeFileSync(p+".tmp",JSON.stringify(l,null,2));fs.renameSync(p+".tmp",p)`;
+// review (spec 40 M4): written as {email, review:true, sites:[its site]} (a Sprite without M4 reads that as plain access), so the Sprite builds their changes in sandboxes that someone else publishes.
+async function teamOnSprite(inst, email, add, review = false) {
+  const js = `const fs=require("fs"),p=(process.env.AGENT_DATA_DIR||"/data")+"/agent-keyboard/allowed-emails.json",e=${JSON.stringify(email)};let l=[];try{l=JSON.parse(fs.readFileSync(p,"utf8"))}catch{}if(!Array.isArray(l))l=[];l=l.filter(x=>(typeof x==="string"?x:x&&x.email||"").toLowerCase()!==e);${add ? (review ? `l.push({email:e,review:true,sites:${JSON.stringify([inst.siteId])}});` : "l.push(e);") : ""}fs.mkdirSync(require("path").dirname(p),{recursive:true});fs.writeFileSync(p+".tmp",JSON.stringify(l,null,2));fs.renameSync(p+".tmp",p)`;
   await sprites(await mint(open(inst.assertion))).exec(inst.id, `set -a; . ~/ak.env; set +a; node -e ${shq(js)}`, { timeoutMs: 60e3 });
   notify(email); // their "Shared with you" list
 }
@@ -1468,7 +1469,7 @@ async function dispatch(req, res, u, s, b) {
       });
       if (!ok) return send(res, 410, "This invite link was already used. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
       await barAccount(s.email);
-      await teamOnSprite(inst, s.email, true);
+      await teamOnSprite(inst, s.email, true, !!inst.team?.find((t) => t.id === join.id)?.review);
       return redirect(res, await handoff(inst, s.email));
     }
     // agent-keyboard's deploy workflow pings this after each server/widget push and each published release, so Sprites update
@@ -1489,7 +1490,7 @@ async function dispatch(req, res, u, s, b) {
       await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
       return send(res, 200, { ok: true });
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|mcp|email|email-remove|import|import-skip|secret)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1520,11 +1521,20 @@ async function dispatch(req, res, u, s, b) {
       }
       // Spec 40: a teammate is a GitHub user with push on the site's repo. Inviting adds them as a collaborator (as the App)
       // and makes a single-use 7-day join link; joining signs them in with GitHub and checks that access.
-      if (m[2] === "invite" || m[2] === "uninvite") {
+      if (m[2] === "invite" || m[2] === "uninvite" || m[2] === "review") {
         const login = String(b?.github ?? "").trim().replace(/^@/, "");
         if (!/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(login)) return send(res, 400, { error: "Type a GitHub username like octocat" });
         if (login.toLowerCase() === inst.login.toLowerCase()) return send(res, 400, { error: "That's you, the owner" });
         const same = (t) => t.login.toLowerCase() === login.toLowerCase();
+        // Needs review (spec 40 M4): their changes go through a sandbox that the owner or a teammate without the flag publishes.
+        if (m[2] === "review") {
+          const t = (inst.team ?? []).find(same);
+          if (!t) return send(res, 404, { error: `@${login} isn't on this site` });
+          const review = b?.review === true;
+          await patch(inst.id, (c) => ({ team: (c.team ?? []).map((x) => (same(x) ? { ...x, review } : x)) }));
+          if (t.email && t.state === "active") await teamOnSprite(inst, t.email, true, review);
+          return send(res, 200, { ok: true, review });
+        }
         if (m[2] === "uninvite") {
           const t = (inst.team ?? []).find(same);
           if (t?.email) await teamOnSprite(inst, t.email, false);
@@ -1540,7 +1550,7 @@ async function dispatch(req, res, u, s, b) {
         await patch(inst.id, (c) => {
           const old = (c.team ?? []).find(same);
           return {
-            team: (c.team ?? []).filter((x) => !same(x)).concat({ ...old, login: gu.login, id: gu.id, state: old?.state === "active" ? "active" : added === "invited" ? "waiting on GitHub" : "invited" }),
+            team: (c.team ?? []).filter((x) => !same(x)).concat({ ...old, login: gu.login, id: gu.id, review: typeof b?.review === "boolean" ? b.review : !!old?.review, state: old?.state === "active" ? "active" : added === "invited" ? "waiting on GitHub" : "invited" }),
             joins: { ...Object.fromEntries(Object.entries(c.joins ?? {}).filter(([, v]) => v.exp > now && !same(v))), [createHash("sha256").update(token).digest("base64url")]: { login: gu.login, id: gu.id, exp: now + 7 * 864e5 } },
           };
         });
