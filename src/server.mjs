@@ -837,7 +837,7 @@ async function sandboxHandoff(req, res) {
   const email = u?.ok ? (await u.json().catch(() => null))?.email : null;
   if (!email) return send(res, 401, { error: "not signed in" });
   const inst = await bySpriteKey(req), t = inst?.team?.find((x) => x.email === email);
-  if (t && !(await canPush(inst.repo, t.login).catch(() => true))) return (checkTeam(inst).catch(() => {}), send(res, 403, { error: `@${t.login} can no longer push to ${inst.repo}` }));
+  if (t && !(await canPush(inst.repo, t.login).catch(() => true))) return (await lostAccess(inst, t), send(res, 403, { error: `@${t.login} can no longer push to ${inst.repo}` }));
   const token = await linkToken(email);
   return token ? send(res, 200, { token_hash: token }) : send(res, 502, { error: "couldn't mint a handoff token" });
 }
@@ -1038,22 +1038,25 @@ async function teamOnSprite(inst, email, add) {
   const js = `const fs=require("fs"),p=(process.env.AGENT_DATA_DIR||"/data")+"/agent-keyboard/allowed-emails.json",e=${JSON.stringify(email)};let l=[];try{l=JSON.parse(fs.readFileSync(p,"utf8"))}catch{}if(!Array.isArray(l))l=[];l=l.filter(x=>(typeof x==="string"?x:x&&x.email||"").toLowerCase()!==e);${add ? "l.push(e);" : ""}fs.mkdirSync(require("path").dirname(p),{recursive:true});fs.writeFileSync(p+".tmp",JSON.stringify(l,null,2));fs.renameSync(p+".tmp",p)`;
   await sprites(await mint(open(inst.assertion))).exec(inst.id, `set -a; . ~/ak.env; set +a; node -e ${shq(js)}`, { timeoutMs: 60e3 });
 }
-// Spec 40 M2: GitHub decides who may use the bar. A teammate who can no longer push comes off the Sprite's allow-list
-// (state "lost access", the owner is told once in the site's chat); one who can again goes back on. A failed GitHub call
-// changes nothing. Run hourly over every site, and for one site when a teammate is refused at a handoff.
-async function checkTeam(inst) {
-  for (const t of inst.team ?? []) {
-    const ok = await canPush(inst.repo, t.login).catch((e) => (console.error("team check", inst.id, t.login, e.message), null));
-    if (ok === null) continue;
-    const state = t.email ? (ok ? "active" : "lost access") : ok && t.state === "waiting on GitHub" ? "invited" : t.state;
-    if (state === t.state || !(await find(inst.id))?.team?.some((x) => x.id === t.id)) continue; // removed meanwhile: don't put them back
-    if (t.email) await teamOnSprite(inst, t.email, ok);
-    await patch(inst.id, (c) => ({ team: (c.team ?? []).map((x) => (x.id === t.id ? { ...x, state, checkedAt: Date.now() } : x)) }));
-    console.log("team", inst.id, t.login, t.state, "->", state);
-    if (state === "lost access") await toSite(inst, "messages", { page: "/", sender: "Agent Keyboard", text: `@${t.login} can no longer push to ${inst.repo} on GitHub, so they can't use the bar on this site any more. If that's a mistake, give them write access on GitHub again and they get the bar back within the hour. (From Agent Keyboard, not the owner: tell the owner in a line or two, nothing to do.)` }).catch((e) => console.error("team notice", inst.id, e.message));
-  }
+// Spec 40 M2: GitHub decides who may use the bar, checked when a teammate starts a turn (the Sprite asks /cloud/team-check,
+// caching a yes for 5 min) and at a sandbox handoff. One who can no longer push comes off the Sprite's allow-list, shows as
+// "lost access" on the card, and the owner is told once in the site's chat; inviting them again restores them.
+async function lostAccess(inst, t) {
+  if (!(await find(inst.id))?.team?.some((x) => x.id === t.id && x.state !== "lost access")) return; // removed or already handled
+  if (t.email) await teamOnSprite(inst, t.email, false);
+  await patch(inst.id, (c) => ({ team: (c.team ?? []).map((x) => (x.id === t.id ? { ...x, state: "lost access", checkedAt: Date.now() } : x)) }));
+  console.log("team", inst.id, t.login, "lost access");
+  await toSite(inst, "messages", { page: "/", sender: "Agent Keyboard", text: `@${t.login} can no longer push to ${inst.repo} on GitHub, so they can't use the bar on this site any more. If that's a mistake, give them write access on GitHub again and invite them again from the dashboard. (From Agent Keyboard, not the owner: tell the owner in a line or two, nothing to do.)` }).catch((e) => console.error("team notice", inst.id, e.message));
 }
-every("team-sync", 3600e3, async () => { for (const inst of await load()) if (inst.team?.length) await checkTeam(inst).catch((e) => console.error("team sync", inst.id, e.message)); });
+/** Is this bar user still allowed? 403 only when GitHub says they can't push; an unknown person or a failed GitHub call passes. */
+async function teamCheck(req, res) {
+  const inst = await bySpriteKey(req);
+  if (!inst) return send(res, 401, { error: "unknown instance" });
+  const email = String((await body(req))?.email ?? "").toLowerCase(), t = email && inst.team?.find((x) => x.email === email);
+  if (!t || (await canPush(inst.repo, t.login).catch((e) => (console.error("team check", inst.id, t.login, e.message), true)))) return send(res, 200, { ok: true });
+  await lostAccess(inst, t);
+  send(res, 403, { error: `You (@${t.login}) can no longer push to ${inst.repo} on GitHub, so the bar is off for you on this site. Ask its owner for write access and a new invite.` });
+}
 /** A bar sign-in account for a teammate, confirmed, no email sent (their join link signs them in). */
 async function barAccount(email) {
   const r = await fetch(`${supabase.url}/auth/v1/admin/users`, {
@@ -1583,6 +1586,7 @@ createServer(async (req, res) => {
     if (req.method === "POST" && u.pathname === "/cloud/feedback-reply") return await feedbackReply(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/news") return await news(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/handoff") return await sandboxHandoff(req, res);
+    if (req.method === "POST" && u.pathname === "/cloud/team-check") return await teamCheck(req, res);
     await dispatch(req, res, u, s, req.method === "POST" ? await body(req) : null);
   } catch (e) {
     console.error(req.method, u.pathname, e.message);
