@@ -79,7 +79,7 @@ export async function provision(opts, progress = () => {}) {
   let repo = starter ? null : await getRepo(githubToken, opts.repo);
   const blank = repo && (await isBlank(githubToken, repo.full_name));
   if (blank) starter = true;
-  const siteId = slug(repo ? repo.name : opts.name ?? "my-site");
+  const siteId = opts.siteId ?? slug(repo ? repo.name : opts.name ?? "my-site"); // the start route picks a free one
   const name = spriteName(siteId);
 
   let conn = null;

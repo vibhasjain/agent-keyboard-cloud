@@ -61,6 +61,8 @@ const load = async (where) => (await insts.all(where)).sort((a, b) => String(a.c
 const find = async (id) => (await insts.get(id)) ?? undefined;
 const mine = (email) => load(`email=eq.${encodeURIComponent(email)}`);
 /** Sites shared with this person (spec 40 M3): they're an active teammate there. Uses the cloud_instances_team index. */
+/** Which of these repos already have a site (anyone's). One site per repo: two would both push to its live branch. */
+const taken = async (repos) => new Set(repos.length ? (await insts.all(`data->>repo=in.(${repos.map((r) => encodeURIComponent(JSON.stringify(r))).join(",")})`)).map((i) => i.repo) : []);
 const sharedWith = async (email) => (await load(`data->team=cs.${encodeURIComponent(JSON.stringify([{ email }]))}`)).filter((i) => i.team.some((t) => t.email === email && t.state === "active"));
 /** Change one site without losing a write another instance made meanwhile. p: fields, or cur → fields. */
 async function patch(id, p) {
@@ -439,7 +441,7 @@ async function runSite(flow) {
   if (!user) throw new Error("Your GitHub sign-in expired. Sign in again.");
   const conn = await claudeOf(flow.email), ours = conn === "ak", token = ours ? aiToken() : null;
   const r = await provision(
-    { assertion: flow.assertion, email: flow.email, repo: flow.repo, domain: flow.domain, name: flow.name, ref: REF, githubToken: user.token, supabase, ...(ours ? { claudeEnv: oursEnv(token) } : { connector: conn }) },
+    { assertion: flow.assertion, email: flow.email, repo: flow.repo, domain: flow.domain, name: flow.name, siteId: flow.siteId, ref: REF, githubToken: user.token, supabase, ...(ours ? { claudeEnv: oursEnv(token) } : { connector: conn }) },
     (d) => setFlow(flow, { detail: d }),
   );
   // A brought site gets the tag committed to its index.html; if there isn't one, the page shows it to paste.
@@ -1252,7 +1254,8 @@ const routes = {
   "GET /cloud/repos": async (q, req, res, s) => {
     const u = s && (await ghUser(s.login));
     if (!u) return send(res, 401, { error: "Sign in with GitHub again" });
-    send(res, 200, { repos: await userRepos(u.token, u.installations) });
+    const repos = await userRepos(u.token, u.installations), has = await taken(repos.map((r) => r.full_name));
+    send(res, 200, { repos: repos.filter((r) => !has.has(r.full_name)) });
   },
   "POST /cloud/start": async (q, req, res, s, b) => {
     const u = s && (await ghUser(s.login));
@@ -1275,14 +1278,18 @@ const routes = {
     }
     if (b.repo) {
       if (!(await userRepos(u.token, u.installations)).some((r) => r.full_name === b.repo)) return send(res, 400, { error: "Pick a repo you gave Agent Keyboard access to" });
+      if ((await taken([b.repo])).size) return send(res, 409, { error: `${b.repo} already has an Agent Keyboard site. Open it from your dashboard, or ask its owner to invite you.` });
       repo = b.repo;
       domain = String(b.domain ?? "").trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase() || null; // none: staged on the Sprite
       if (domain && !/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/.test(domain)) return send(res, 400, { error: "Enter your site's domain, like example.com, or leave it blank" });
     } else {
       name = slug(String(b.name ?? "my-site"));
     }
-    const flow = { email: s.email, login: s.login, repo, domain, name, via: b.via === "mcp" ? "mcp" : undefined, claude: ours, sprite: spriteName(slug(repo ? repo.split("/")[1] : name)) };
-    if (flow.sprite === LOGIN || flow.sprite.startsWith("ak-anymcp-") || (await find(flow.sprite))) return send(res, 409, { error: `You already have ${flow.sprite}. Manage it from the dashboard, or pick another repo or name.` });
+    // Site ids are global: alice/blog and bob/blog (or two "my-site" starters) get ak-blog, then ak-blog-2, …
+    const base = slug(repo ? repo.split("/")[1] : name), free = async (id) => spriteName(id) !== LOGIN && !spriteName(id).startsWith("ak-anymcp-") && !(await find(spriteName(id)));
+    let siteId = base;
+    for (let n = 2; !(await free(siteId)); n++) if (n > 50) return send(res, 409, { error: "Pick another repo or name." }); else siteId = `${base.slice(0, 36)}-${n}`;
+    const flow = { email: s.email, login: s.login, repo, domain, name, via: b.via === "mcp" ? "mcp" : undefined, claude: ours, siteId, sprite: spriteName(siteId) };
     await step(flow, "fly", { detail: "registering with Fly" });
     runFly(flow);
     send(res, 200, await flowView(flow));
