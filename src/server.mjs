@@ -64,6 +64,9 @@ const mine = (email) => load(`email=eq.${encodeURIComponent(email)}`);
 /** Which of these repos already have a site (anyone's). One site per repo: two would both push to its live branch. */
 const taken = async (repos) => new Set(repos.length ? (await insts.all(`data->>repo=in.(${repos.map((r) => encodeURIComponent(JSON.stringify(r))).join(",")})`)).map((i) => i.repo) : []);
 const sharedWith = async (email) => (await load(`data->team=cs.${encodeURIComponent(JSON.stringify([{ email }]))}`)).filter((i) => i.team.some((t) => t.email === email && t.state === "active"));
+const pending = (t) => t.state === "invited" || t.state === "waiting on GitHub";
+/** Invites to this GitHub login not joined yet, so the dashboard can offer Join without the link. Matched by login (the session has no id); joining checks the id. */
+const invitedAs = async (login) => (await load(`data->team=cs.${encodeURIComponent(JSON.stringify([{ login }]))}`)).filter((i) => i.team.some((t) => t.login === login && pending(t)));
 /** Change one site without losing a write another instance made meanwhile. p: fields, or cur → fields. */
 async function patch(id, p) {
   const r = await insts.update(id, (cur) => cur && { ...cur, ...(typeof p === "function" ? p(cur) : p), updatedAt: new Date().toISOString() });
@@ -921,6 +924,20 @@ function importReport(r, origin) {
     (r.envNames?.length ? ` Paste these values again by asking the bar: ${r.envNames.join(", ")}.` : "");
 }
 const page = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/cloud/cloud.css"></head><body><div class="wrap"><main class="card">${inner}</main></div></body></html>`;
+const joinPage = (res, inner) => send(res, 200, page("Join a site on Agent Keyboard", inner), "text/html; charset=utf-8");
+/** Joins a team (spec 40): they must be able to push to the repo. `still(c)` runs inside the update, so two tabs join only once. */
+async function joinTeam(res, s, found, id, back, still) {
+  if (!(await canPush(found.repo, s.login))) return joinPage(res, `<p>First accept the invite to <b>${escH(found.repo)}</b> on GitHub. You can use the bar as soon as you can push to it.</p><div class="row"><a class="btn" href="https://github.com/${escH(found.repo)}/invitations" target="_blank" rel="noopener">Accept on GitHub</a><a class="btn ghost" href="${escH(back)}">I've accepted</a></div><p class="small">No invite there? Ask whoever invited you to give you write access to ${escH(found.repo)}.</p>`);
+  let ok = false;
+  const inst = await patch(found.id, (c) => (!(ok = still(c)) ? {} : {
+    joins: Object.fromEntries(Object.entries(c.joins ?? {}).filter(([, v]) => v.id !== id)),
+    team: (c.team ?? []).map((t) => (t.id === id ? { ...t, login: s.login, email: s.email, state: "active", checkedAt: Date.now() } : t)),
+  }));
+  if (!ok) return send(res, 410, "This invite was already used. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
+  await barAccount(s.email);
+  await teamOnSprite(inst, s.email, true, !!inst.team?.find((t) => t.id === id)?.review);
+  return redirect(res, await handoff(inst, s.email));
+}
 const escH = (v) => String(v).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const importDone = (r) => page("Agent Keyboard", `<p${r.error ? ' class="err"' : ""}>${escH(r.error ?? r.report)}</p><p class="small">You can close this window. The dashboard shows what came over.</p><script>setTimeout(() => window.opener && window.close(), 4000)</script>`);
 function oldSignIn(inst, sb, anon) {
@@ -1408,7 +1425,8 @@ const routes = {
   "GET /cloud/instances": async (q, req, res, s) => {
     if (!s) return send(res, 401, { error: "Sign in" });
     const shared = (await sharedWith(s.email)).map((i) => ({ id: i.id, host: siteUrl(i).replace("https://", ""), repo: i.repo, owner: i.login }));
-    send(res, 200, { instances: await Promise.all((await mine(s.email)).map(status)), shared, latest: await latest().catch(() => null) });
+    const invited = (await invitedAs(s.login)).map((i) => ({ id: i.id, host: siteUrl(i).replace("https://", ""), repo: i.repo, owner: i.login }));
+    send(res, 200, { instances: await Promise.all((await mine(s.email)).map(status)), shared, invited, latest: await latest().catch(() => null) });
   },
 };
 
@@ -1453,24 +1471,21 @@ async function dispatch(req, res, u, s, b) {
     // push to the repo, then add them to the Sprite's allow-list and sign them in to the bar.
     const j = u.pathname.match(/^\/cloud\/join\/([\w-]{20,})$/);
     if (req.method === "GET" && j) {
-      const h = createHash("sha256").update(j[1]).digest("base64url"), page = (t) => send(res, 200, page("Join a site on Agent Keyboard", t), "text/html; charset=utf-8");
+      const h = createHash("sha256").update(j[1]).digest("base64url");
       const found = (await load()).find((i) => i.joins?.[h]), join = found?.joins[h];
       if (!join || join.exp < Date.now() || !found.team?.some((t) => t.id === join.id)) return send(res, 410, "This invite link was already used or has expired. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
       if (!s) return redirect(res, `/signin?next=${encodeURIComponent(u.pathname)}`);
       const me = await githubUser(s.login);
-      if (me?.id !== join.id) return page(`<p>This invite is for <b>@${escH(join.login)}</b>, and you're signed in as <b>@${escH(s.login)}</b>.</p><p>Sign out, then open the link again and sign in to GitHub as @${escH(join.login)}.</p><div class="row"><button class="btn" onclick="fetch('/cloud/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button></div>`);
-      if (!(await canPush(found.repo, s.login))) return page(`<p>First accept the invite to <b>${escH(found.repo)}</b> on GitHub. You can use the bar as soon as you can push to it.</p><div class="row"><a class="btn" href="https://github.com/${escH(found.repo)}/invitations" target="_blank" rel="noopener">Accept on GitHub</a><a class="btn ghost" href="${escH(u.pathname)}">I've accepted</a></div><p class="small">No invite there? Ask whoever invited you to give you write access to ${escH(found.repo)}.</p>`);
-      // Spent inside the update: if two tabs open the same link at once, only one signs in.
-      let ok = false;
-      const inst = await patch(found.id, (c) => {
-        ok = !!c.joins?.[h];
-        const { [h]: _, ...rest } = c.joins ?? {};
-        return { joins: rest, team: (c.team ?? []).map((t) => (t.id === join.id ? { ...t, login: s.login, email: s.email, state: "active", checkedAt: Date.now() } : t)) };
-      });
-      if (!ok) return send(res, 410, "This invite link was already used. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
-      await barAccount(s.email);
-      await teamOnSprite(inst, s.email, true, !!inst.team?.find((t) => t.id === join.id)?.review);
-      return redirect(res, await handoff(inst, s.email));
+      if (me?.id !== join.id) return joinPage(res, `<p>This invite is for <b>@${escH(join.login)}</b>, and you're signed in as <b>@${escH(s.login)}</b>.</p><p>Sign out, then open the link again and sign in to GitHub as @${escH(join.login)}.</p><div class="row"><button class="btn" onclick="fetch('/cloud/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button></div>`);
+      return joinTeam(res, s, found, join.id, u.pathname, (c) => !!c.joins?.[h]);
+    }
+    // The same join from the invitee's dashboard, where a pending invite is listed by their GitHub login: no link needed.
+    const ja = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/join$/);
+    if (req.method === "GET" && ja) {
+      if (!s) return redirect(res, `/signin?next=dashboard`);
+      const found = await find(ja[1]), me = await githubUser(s.login), isOpen = (c) => !!c.team?.some((t) => t.id === me?.id && pending(t));
+      if (!found || !me || !isOpen(found)) return redirect(res, "/dashboard");
+      return joinTeam(res, s, found, me.id, u.pathname, isOpen);
     }
     // agent-keyboard's deploy workflow pings this after each server/widget push and each published release, so Sprites update
     // (and get the release note) now, not at the next hourly pass.
