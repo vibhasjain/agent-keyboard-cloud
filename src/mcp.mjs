@@ -433,9 +433,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       const r = await call("POST", `/cloud/instances/${id}/invite`, { github });
       return text(`Invited @${r.login}. ${r.github === "invited" ? "GitHub emailed them an invite to the repo; they accept it, then " : "They "}open this link and sign in with GitHub (it works once, within 7 days): ${r.link}\nThey now have write access to the repo on GitHub: they can create, push to and delete branches, push to the main branch and merge pull requests, with or without the bar.`);
     });
-    server.registerTool("remove_teammate", { description: "Stop someone from using the bar on a site (they stay on the repo on GitHub).", inputSchema: { site, github: z.string().describe("Their GitHub username") }, annotations: { destructiveHint: true } }, async ({ site: id, github }) => {
-      await call("POST", `/cloud/instances/${id}/uninvite`, { github });
-      return text(`Removed @${github.replace(/^@/, "")} from the bar. They're still on the repo on GitHub.`);
+    server.registerTool("remove_teammate", { description: "Stop someone from using the bar on a site. With from_repo they're also taken off the site's repo on GitHub (ask the user; off by default).", inputSchema: { site, github: z.string().describe("Their GitHub username"), from_repo: z.boolean().optional() }, annotations: { destructiveHint: true } }, async ({ site: id, github, from_repo }) => {
+      await call("POST", `/cloud/instances/${id}/uninvite`, { github, fromRepo: from_repo === true });
+      return text(`Removed @${github.replace(/^@/, "")} from the bar.${from_repo ? " They're off the repo on GitHub too." : " They're still on the repo on GitHub."}`);
     });
     const mine = async (id) => { const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`)); };
     server.registerTool("list_sandboxes", {

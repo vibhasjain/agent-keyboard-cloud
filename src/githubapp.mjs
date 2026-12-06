@@ -123,3 +123,9 @@ export async function addCollaborator(fullName, login) {
   if ([403, 404, 422].includes(res.status)) return console.error("collaborator", fullName, login, res.status, (await res.text()).slice(0, 200)), "denied";
   throw new Error(`github collaborators: ${res.status}`);
 }
+/** Take `login` off the repo, and cancel a pending invite (Remove's "also on GitHub"). */
+export async function removeCollaborator(fullName, login) {
+  const token = await repoToken(fullName), gone = (e) => (e.status === 404 ? null : Promise.reject(e)), me = login.toLowerCase();
+  await gh(token, "DELETE", `/repos/${fullName}/collaborators/${encodeURIComponent(login)}`).catch(gone);
+  for (const i of await gh(token, "GET", `/repos/${fullName}/invitations?per_page=100`)) if (i.invitee?.login.toLowerCase() === me) await gh(token, "DELETE", `/repos/${fullName}/invitations/${i.id}`).catch(gone);
+}

@@ -64,7 +64,7 @@ const held = (i) => i.previous && !["done", "skipped"].includes(i.migrate?.state
 let timer;
 
 // Teammates: people who can sign in to this site's bar. Inviting returns a single-use join link to send them.
-const TEAM_STATE = { invited: "invited, hasn't joined yet", "waiting on GitHub": "waiting to accept GitHub's invite", active: "" };
+const TEAM_STATE = { invited: "invited, hasn't joined yet", "waiting on GitHub": "waiting to accept GitHub's invite", "lost access": "lost write access on GitHub, so no bar", active: "" };
 const team = (i) => `<form class="team"><label for="tm-${esc(i.id)}">Teammates</label>${(i.team ?? []).map((t) => `<div class="meta"><img src="https://github.com/${esc(t.login)}.png?size=40" alt="" width="20" height="20" style="border-radius:50%;vertical-align:middle"> @${esc(t.login)}${TEAM_STATE[t.state] ? ` <span class="small">· ${esc(TEAM_STATE[t.state])}</span>` : ""} <button type="button" class="icon" data-login="${esc(t.login)}" title="Remove @${esc(t.login)}" aria-label="Remove @${esc(t.login)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>`).join("")}<div class="row"><input id="tm-${esc(i.id)}" type="text" placeholder="GitHub username" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="tmw-${esc(i.id)}"><button class="btn ghost">Invite</button></div><p class="small" id="tmw-${esc(i.id)}">Inviting adds them to ${esc(i.repo)} on GitHub with write access: they can create, push to and delete branches, push to the main branch and merge pull requests there, with or without the bar.</p></form>`;
 
 // Cloudflare Pages hosting (spec #13): where the site is served, its previews and sandboxes.
@@ -249,9 +249,10 @@ async function render(note) {
       } catch (err) { btn.disabled = false; btn.textContent = "Invite"; fail(err); }
     };
     f.querySelectorAll("button[data-login]").forEach((x) => (x.onclick = async () => {
-      if (!await ask(`Remove @${x.dataset.login}? They can no longer use the bar on this site. They stay on the repo on GitHub.`)) return;
+      if (!await ask(`Remove @${x.dataset.login}? They can no longer use the bar on this site.`)) return;
+      const fromRepo = await ask(`Also remove @${x.dataset.login} from the repo on GitHub? Cancel keeps them on it, without the bar.`);
       x.disabled = true;
-      try { await api(`instances/${id}/uninvite`, { github: x.dataset.login }); render(`Removed @${x.dataset.login}.`); }
+      try { await api(`instances/${id}/uninvite`, { github: x.dataset.login, fromRepo }); render(`Removed @${x.dataset.login}${fromRepo ? " from the bar and the repo" : " from the bar"}.`); }
       catch (err) { x.disabled = false; fail(err); }
     }));
   });
