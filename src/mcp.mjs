@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "setup_email"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
@@ -522,6 +522,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("remove_site_key", { description: "Delete one of a site's saved keys. Its agent loses it from the next message.", inputSchema: { site, name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/) }, annotations: { destructiveHint: true } }, async ({ site: id, name }) => {
       const inst = await mine(id), { removed } = await bar(inst, `/sites/${inst.siteId}/secrets/${name}`, { method: "DELETE" });
       return text(removed ? `Removed ${name} from ${id}.` : `${id} has no key ${name}.`);
+    });
+    server.registerTool("shared_sites", { description: "Sites other people shared with the user (they're a teammate there): the owner's GitHub login, repo, address and a signed-in link. The user can use the bar on them but not manage them.", annotations: { readOnlyHint: true } }, async () =>
+      text((await call("GET", "/cloud/instances")).shared.map((i) => ({ site: i.id, owner: `@${i.owner}`, repo: i.repo, url: `https://${i.host}`, open_signed_in: open(i.id) }))));
+    server.registerTool("leave_site", { description: "Leave a site someone shared with the user: they lose the bar there. They stay on its repo on GitHub (the owner manages that).", inputSchema: { site }, annotations: { destructiveHint: true } }, async ({ site: id }) => {
+      await call("POST", `/cloud/instances/${id}/leave`, {});
+      return text(`Left ${id}. You're still on its repo on GitHub.`);
     });
     server.registerTool("open_site", { description: "A link that opens the site already signed in to the bar (in a browser signed in at agentkeyboard.com).", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => text(`Open ${open((await find(id)).id)} to use the bar on it.`));
     return server;

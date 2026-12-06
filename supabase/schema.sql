@@ -16,6 +16,8 @@ begin
 end $$;
 -- The minute wake pass reads only the Sprites that are due (src/server.mjs, every("wake")).
 create index if not exists cloud_instances_wake on public.cloud_instances ((data->>'wakeAt')) where data->>'wakeAt' is not null;
+-- "Shared with you" (spec 40 M3): the sites where someone is a teammate, by data->'team' @> [{"email":…}].
+create index if not exists cloud_instances_team on public.cloud_instances using gin ((data->'team') jsonb_path_ops);
 -- Dashboard push: every instance listens to cloud_revs (one row per user, bumped on each change) over Realtime.
 do $$ begin
   alter publication supabase_realtime add table public.cloud_revs;

@@ -60,6 +60,8 @@ const revs = db.table("cloud_revs", { emailKey: true }); // email → { rev }: b
 const load = async (where) => (await insts.all(where)).sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));
 const find = async (id) => (await insts.get(id)) ?? undefined;
 const mine = (email) => load(`email=eq.${encodeURIComponent(email)}`);
+/** Sites shared with this person (spec 40 M3): they're an active teammate there. Uses the cloud_instances_team index. */
+const sharedWith = async (email) => (await load(`data->team=cs.${encodeURIComponent(JSON.stringify([{ email }]))}`)).filter((i) => i.team.some((t) => t.email === email && t.state === "active"));
 /** Change one site without losing a write another instance made meanwhile. p: fields, or cur → fields. */
 async function patch(id, p) {
   const r = await insts.update(id, (cur) => cur && { ...cur, ...(typeof p === "function" ? p(cur) : p), updatedAt: new Date().toISOString() });
@@ -1037,6 +1039,7 @@ async function removeEmail(inst, wanted = false) {
 async function teamOnSprite(inst, email, add) {
   const js = `const fs=require("fs"),p=(process.env.AGENT_DATA_DIR||"/data")+"/agent-keyboard/allowed-emails.json",e=${JSON.stringify(email)};let l=[];try{l=JSON.parse(fs.readFileSync(p,"utf8"))}catch{}if(!Array.isArray(l))l=[];l=l.filter(x=>(typeof x==="string"?x:x&&x.email||"").toLowerCase()!==e);${add ? "l.push(e);" : ""}fs.mkdirSync(require("path").dirname(p),{recursive:true});fs.writeFileSync(p+".tmp",JSON.stringify(l,null,2));fs.renameSync(p+".tmp",p)`;
   await sprites(await mint(open(inst.assertion))).exec(inst.id, `set -a; . ~/ak.env; set +a; node -e ${shq(js)}`, { timeoutMs: 60e3 });
+  notify(email); // their "Shared with you" list
 }
 // Spec 40 M2: GitHub decides who may use the bar, checked when a teammate starts a turn (the Sprite asks /cloud/team-check,
 // caching a yes for 5 min) and at a sandbox handoff. One who can no longer push comes off the Sprite's allow-list, shows as
@@ -1392,7 +1395,8 @@ const routes = {
 
   "GET /cloud/instances": async (q, req, res, s) => {
     if (!s) return send(res, 401, { error: "Sign in" });
-    send(res, 200, { instances: await Promise.all((await mine(s.email)).map(status)), latest: await latest().catch(() => null) });
+    const shared = (await sharedWith(s.email)).map((i) => ({ id: i.id, host: siteUrl(i).replace("https://", ""), repo: i.repo, owner: i.login }));
+    send(res, 200, { instances: await Promise.all((await mine(s.email)).map(status)), shared, latest: await latest().catch(() => null) });
   },
 };
 
@@ -1403,9 +1407,13 @@ async function dispatch(req, res, u, s, b) {
     const o = u.pathname.match(/^\/cloud\/open\/([\w-]+)$/);
     if (req.method === "GET" && o) {
       const inst = s && (await find(o[1]));
-      if (inst && inst.email !== s.email) return redirect(res, "/dashboard");
       if (!inst) return redirect(res, "/dashboard");
-      return redirect(res, await handoff(inst, inst.email));
+      if (inst.email === s.email) return redirect(res, await handoff(inst, inst.email));
+      // A teammate (spec 40 M3): rechecked with GitHub first, like a sandbox handoff.
+      const t = inst.team?.find((x) => x.email === s.email && x.state === "active");
+      if (!t) return redirect(res, "/dashboard");
+      if (!(await canPush(inst.repo, t.login).catch(() => true))) return (await lostAccess(inst, t), redirect(res, "/dashboard"));
+      return redirect(res, await handoff(inst, t.email));
     }
     // Spec 19: bring an older bar's notes and memory over. The popup goes to the old instance's consent page,
     // which signs in there and comes back to .../done with a single-use export token; the Sprite pulls the bundle itself.
@@ -1460,6 +1468,15 @@ async function dispatch(req, res, u, s, b) {
       latestCache.at = 0;
       (updating ?? Promise.resolve()).then(tick); // after any pass already running (it may have used the old version)
       return send(res, 202, "updating", "text/plain");
+    }
+    // A teammate leaves a site shared with them (spec 40 M3): off the bar, off the team. They stay on the repo on GitHub.
+    const lv = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/leave$/);
+    if (req.method === "POST" && lv) {
+      const inst = s && (await find(lv[1])), t = inst?.team?.find((x) => x.email === s.email);
+      if (!t) return send(res, 404, { error: "You're not on that site" });
+      await teamOnSprite(inst, t.email, false);
+      await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
+      return send(res, 200, { ok: true });
     }
     const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|mcp|email|email-remove|import|import-skip|secret)$/);
     if (req.method === "POST" && m) {
