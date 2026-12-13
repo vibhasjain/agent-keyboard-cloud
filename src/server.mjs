@@ -13,6 +13,7 @@ import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
 import { addCollaborator, appReady, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
+import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
 import { addTag, getRepo, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
@@ -678,9 +679,9 @@ async function feedbackReply(req, res) {
 }
 // POST a message to the site's bar on its Sprite, with the internal secret; the HTTP status. The stream is cut after
 // 20 s (curl exit 28); the job keeps running.
-async function toSite(inst, route, body) {
+async function toSite(inst, route, body, site = inst.siteId) {
   const payload = Buffer.from(JSON.stringify(body)).toString("base64");
-  const { out } = await sprites(await mint(open(inst.assertion))).exec(inst.id, `. ~/ak.env; printf %s ${shq(payload)} | base64 -d | curl -sS -N --max-time 20 -o /dev/null -X POST "http://127.0.0.1:$PORT/sites/${inst.siteId}/${route}" -H "x-ak-internal: $AK_INTERNAL_SECRET" -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}'; true`, { timeoutMs: 60e3 });
+  const { out } = await sprites(await mint(open(inst.assertion))).exec(inst.id, `. ~/ak.env; printf %s ${shq(payload)} | base64 -d | curl -sS -N --max-time 20 -o /dev/null -X POST "http://127.0.0.1:$PORT/sites/${site}/${route}" -H "x-ak-internal: $AK_INTERNAL_SECRET" -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}'; true`, { timeoutMs: 60e3 });
   return Number(out.trim().split("\n").pop());
 }
 // Spec 30: a sleeping Sprite's cron timer sleeps too. Each Sprite reports when its next slot is due (every few
@@ -1627,7 +1628,8 @@ async function dispatch(req, res, u, s, b) {
 
 await importFiles({ db, DATA, open, tables: { insts, users, cfs, resends, accts, feedbacks } });
 const mcpServer = await mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase });
-every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), ...mcpServer.tables].map((t) => t.purge())));
+const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite }); // spec 41
+every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), ...mcpServer.tables].map((t) => t.purge())));
 createServer(async (req, res) => {
   const u = new URL(req.url, BASE);
   const s = session(req);
@@ -1638,6 +1640,7 @@ createServer(async (req, res) => {
     if (req.method === "POST" && u.pathname === "/cloud/stripe/webhook") return await stripeWebhook(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/feedback") return await feedback(req, res); // its own 20 KB body cap
     if (req.method === "POST" && u.pathname === "/cloud/wake-at") return await wakeAt(req, res);
+    if (await telegramRoute(req, res, u)) return;
     if (req.method === "POST" && u.pathname === "/cloud/feedback-reply") return await feedbackReply(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/news") return await news(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/handoff") return await sandboxHandoff(req, res);
