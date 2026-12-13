@@ -100,14 +100,16 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (!TOKEN) return send(res, 503, { error: "Telegram isn't set up on Agent Keyboard yet" }), true;
     const inst = await bySpriteKey(req);
     if (!inst) return send(res, 401, { error: "unknown instance" }), true;
-    const b = await json(req, 2e4);
+    const b = await json(req, 4e4);
     if (p === "/cloud/notify") {
       const email = String(b.email ?? "").toLowerCase(), text = typeof b.text === "string" ? b.text.slice(0, 4096) : "";
       const site = typeof b.site === "string" && /^[\w-]{1,100}$/.test(b.site) && (b.site === inst.siteId || b.site.startsWith(`${inst.siteId}--sb-`)) ? b.site : inst.siteId, page = typeof b.page === "string" && b.page.startsWith("/") ? b.page.slice(0, 300) : "/";
       if (!text.trim() || !member(inst, email)) return send(res, 400, { error: "a member's email and text required" }), true;
       const link = await tg.get(`link:${email}`);
       if (!link?.sites?.includes(inst.id)) return send(res, 200, { sent: false }), true;
-      const m = await bot("sendMessage", { chat_id: link.chat, text, link_preview_options: { is_disabled: true } });
+      const plain = { chat_id: link.chat, text, link_preview_options: { is_disabled: true } };
+      const html = typeof b.html === "string" && b.html.trim() ? b.html.slice(0, 12000) : ""; // the Sprite's Markdown as Telegram HTML
+      const m = await (html ? bot("sendMessage", { ...plain, text: html, parse_mode: "HTML" }).catch(() => bot("sendMessage", plain)) : bot("sendMessage", plain));
       const to = { inst: inst.id, site, page };
       await Promise.all([tg.put(`msg:${link.chat}:${m.message_id}`, { ...to, exp: Date.now() + 30 * 864e5 }), tg.put(`last:${link.chat}`, to)]);
       return send(res, 200, { sent: true }), true;
