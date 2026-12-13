@@ -23,9 +23,18 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   let name = null;
   const botName = () => (name ??= (async () => {
     const me = await bot("getMe", {});
-    await bot("setWebhook", { url: `${BASE}/cloud/telegram/webhook`, secret_token: secret, allowed_updates: ["message"] });
+    await bot("setWebhook", { url: `${BASE}/cloud/telegram/webhook`, secret_token: secret, allowed_updates: ["message", "callback_query"] });
     return me.username;
   })().catch((e) => { name = null; throw e; }));
+  if (TOKEN) botName().catch((e) => console.error("telegram webhook", e.message)); // (re)point the webhook at boot
+  /** A reply's ```options block → tap buttons (each sends its line back, like the bar's), the block dropped from the text and html. */
+  function buttons(text, html) {
+    const opts = [];
+    text = text.replace(/\n*```options[^\n]*\n([\s\S]*?)\n?```/g, (_, b) => (opts.push(...b.split("\n").map((l) => l.trim()).filter(Boolean)), ""));
+    if (!opts.length) return { text, html };
+    const pre = `<pre>${opts.join("\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")}</pre>`;
+    return { text, html: html.replace(/\n*<pre>[\s\S]*?<\/pre>/g, (m) => (m.trim() === pre ? "" : m)), reply_markup: { inline_keyboard: opts.slice(0, 20).map((o, i) => [{ text: o.slice(0, 200), callback_data: `o${i}` }]) } };
+  }
 
   async function json(req, max = 64e3) {
     let s = "";
@@ -49,7 +58,10 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   }
 
   async function update(u) {
-    const m = u.message;
+    const cq = u.callback_query, tap = cq?.message && /^o(\d+)$/.exec(cq.data ?? "");
+    if (cq) await bot("answerCallbackQuery", { callback_query_id: cq.id }).catch(() => {});
+    // A tapped option button: its label, sent as a reply to the notification it's on.
+    const m = tap ? { message_id: cq.message.message_id, chat: cq.message.chat, text: cq.message.reply_markup?.inline_keyboard?.[+tap[1]]?.[0]?.text, reply_to_message: cq.message } : u.message;
     if (!m || m.chat?.type !== "private") return;
     const chat = m.chat.id, text = (m.text ?? "").trim();
     const say = (t) => bot("sendMessage", { chat_id: chat, text: t, reply_parameters: { message_id: m.message_id } }).catch(() => {});
@@ -81,7 +93,8 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (!member(inst, email)) return say(`You're no longer a member of ${inst.domain}.`);
     const code = await toSite(inst, "telegram/inbound", { email, text, page: to.page }, to.site).catch(() => 502);
     if (code !== 200) return say(code === 403 ? `You're no longer a member of ${inst.domain}.` : code === 404 ? `${inst.domain} needs an update before it takes replies from Telegram.` : code === 410 ? "That sandbox is closed. Open the live site to continue." : `Couldn't send it (${code || "no answer"}). Try again in a minute.`);
-    if (replied) await bot("setMessageReaction", { chat_id: chat, message_id: m.message_id, reaction: [{ type: "emoji", emoji: "👀" }] }).catch(() => say("Sent."));
+    if (tap) await Promise.all([bot("editMessageReplyMarkup", { chat_id: chat, message_id: m.message_id }).catch(() => {}), say(`→ ${text}`)]);
+    else if (replied) await bot("setMessageReaction", { chat_id: chat, message_id: m.message_id, reaction: [{ type: "emoji", emoji: "👀" }] }).catch(() => say("Sent."));
     else await say(`→ ${where}`);
   }
 
@@ -107,8 +120,9 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       if (!text.trim() || !member(inst, email)) return send(res, 400, { error: "a member's email and text required" }), true;
       const link = await tg.get(`link:${email}`);
       if (!link?.sites?.includes(inst.id)) return send(res, 200, { sent: false }), true;
-      const plain = { chat_id: link.chat, text, link_preview_options: { is_disabled: true } };
-      const html = typeof b.html === "string" && b.html.trim() ? b.html.slice(0, 12000) : ""; // the Sprite's Markdown as Telegram HTML
+      const btn = buttons(text, typeof b.html === "string" ? b.html.slice(0, 12000) : "");
+      const plain = { chat_id: link.chat, text: btn.text, link_preview_options: { is_disabled: true }, ...(btn.reply_markup && { reply_markup: btn.reply_markup }) };
+      const html = btn.html.trim(); // the Sprite's Markdown as Telegram HTML
       const m = await (html ? bot("sendMessage", { ...plain, text: html, parse_mode: "HTML" }).catch(() => bot("sendMessage", plain)) : bot("sendMessage", plain));
       const to = { inst: inst.id, site, page };
       await Promise.all([tg.put(`msg:${link.chat}:${m.message_id}`, { ...to, exp: Date.now() + 30 * 864e5 }), tg.put(`last:${link.chat}`, to)]);
