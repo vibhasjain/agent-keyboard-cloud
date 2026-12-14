@@ -77,13 +77,14 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       await tg.update(`link:${c.email}`, (l) => ({ email: c.email, chat, sites: [...new Set([...(l?.sites ?? []), c.inst])] }));
       await tg.put(`chat:${chat}`, { email: c.email });
       const inst = await find(c.inst);
-      return say(`Connected to ${inst?.domain ?? "your site"} as ${c.email}. You'll get a message here when your requests there finish. Reply to one to answer it. /stop disconnects.`);
+      if (inst) await tg.put(`last:${chat}`, { inst: inst.id, site: inst.siteId, page: "/" }); // a plain message before any notification goes to its home page
+      return say(`Connected to ${inst?.domain ?? "your site"} as ${c.email}. You'll get a message here when your requests there finish. Reply to one to answer it, or send a message to start a new request. /stop disconnects.`);
     }
     const email = (await tg.get(`chat:${chat}`))?.email;
     if (!email) return say(`This chat isn't connected. ${CONNECT}`);
     if (text === "/stop") return unlink(email);
     if (!text) return say("Only text for now: photos and voice notes aren't sent yet.");
-    if (text.startsWith("/")) return say("Reply to a notification to answer it. /stop disconnects.");
+    if (text.startsWith("/")) return say("Send a message to start a request, or reply to a notification to answer it. /stop disconnects.");
     const replied = m.reply_to_message ? await tg.get(`msg:${chat}:${m.reply_to_message.message_id}`) : undefined;
     const to = replied ?? (await tg.get(`last:${chat}`));
     if (!to) return say("Nothing to answer yet. Reply to a notification once you get one.");
