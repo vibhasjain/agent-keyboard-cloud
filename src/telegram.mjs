@@ -12,6 +12,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   // msg:<chat>:<message id> → { inst, site, page } (30 days) · last:<chat> → the same, for plain messages
   const tg = db.table("cloud_telegram");
   const secret = TOKEN ? createHash("sha256").update(`ak-telegram:${TOKEN}`).digest("hex").slice(0, 48) : "";
+  const sent = new Map(); // "<instance>:<notify id>" → that send (10 min), so a retried /cloud/notify sends once
   const CONNECT = "Open the Agent Keyboard bar on your site, then tap Connect Telegram in its settings menu.";
 
   async function bot(method, body) {
@@ -120,13 +121,25 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       if (!text.trim() || !member(inst, email)) return send(res, 400, { error: "a member's email and text required" }), true;
       const link = await tg.get(`link:${email}`);
       if (!link?.sites?.includes(inst.id)) return send(res, 200, { sent: false }), true;
-      const btn = buttons(text, typeof b.html === "string" ? b.html.slice(0, 12000) : "");
-      const plain = { chat_id: link.chat, text: btn.text, link_preview_options: { is_disabled: true }, ...(btn.reply_markup && { reply_markup: btn.reply_markup }) };
-      const html = btn.html.trim(); // the Sprite's Markdown as Telegram HTML
-      const m = await (html ? bot("sendMessage", { ...plain, text: html, parse_mode: "HTML" }).catch(() => bot("sendMessage", plain)) : bot("sendMessage", plain));
-      const to = { inst: inst.id, site, page };
-      await Promise.all([tg.put(`msg:${link.chat}:${m.message_id}`, { ...to, exp: Date.now() + 30 * 864e5 }), tg.put(`last:${link.chat}`, to)]);
-      return send(res, 200, { sent: true }), true;
+      // The Sprite retries a slow call with the same id: answer the repeat from the first send instead of sending twice.
+      const key = typeof b.id === "string" && b.id ? `${inst.id}:${b.id.slice(0, 100)}` : null;
+      if (key && sent.has(key)) return send(res, 200, await sent.get(key)), true;
+      const go = (async () => {
+        const btn = buttons(text, typeof b.html === "string" ? b.html.slice(0, 12000) : "");
+        const plain = { chat_id: link.chat, text: btn.text, link_preview_options: { is_disabled: true }, ...(btn.reply_markup && { reply_markup: btn.reply_markup }) };
+        const html = btn.html.trim(); // the Sprite's Markdown as Telegram HTML
+        // Plain text only if Telegram rejects the HTML: after a timeout it may already have sent it.
+        const m = await (html ? bot("sendMessage", { ...plain, text: html, parse_mode: "HTML" }).catch((e) => (/can't parse/i.test(e.message) ? bot("sendMessage", plain) : Promise.reject(e))) : bot("sendMessage", plain));
+        const to = { inst: inst.id, site, page };
+        await Promise.all([tg.put(`msg:${link.chat}:${m.message_id}`, { ...to, exp: Date.now() + 30 * 864e5 }), tg.put(`last:${link.chat}`, to)]);
+        return { sent: true };
+      })();
+      if (key) {
+        sent.set(key, go);
+        go.catch(() => sent.delete(key)); // a failed send may be retried
+        setTimeout(() => sent.delete(key), 10 * 60e3).unref();
+      }
+      return send(res, 200, await go), true;
     }
     const email = await userEmail(req);
     if (!email) return send(res, 401, { error: "not signed in" }), true;
