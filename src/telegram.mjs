@@ -4,12 +4,19 @@
 // send through /cloud/notify (their own key; we check the link, the site switch and membership). A reply to one of our
 // messages (or a plain message: the last one's site) goes to that Sprite's POST /sites/:id/telegram/inbound, which checks
 // membership again and sends it like the bar.
+// Spec 42: the same bot is the manager for members' own bots (Telegram's managed bots). A Sprite that supports it asks
+// for a managed link; /start then offers "Create my bot" (or, on a reconnect, reuses the bot they had for that site), and
+// once Telegram tells us it exists (the managed_bot update) we hand it over: its token goes into a Sprites connector only
+// that Sprite may use (never onto the Sprite, nor kept here), its webhook points straight at the Sprite, and the Sprite
+// gets the connector's gateway URL (POST /sites/:id/telegram/bot). From then on we're out of that member's messages.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite }) {
+export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf }) {
   const TOKEN = env.TELEGRAM_BOT_TOKEN ?? "";
   // link:<email> → { email, chat, sites: [instance ids] } · chat:<id> → { email } · code:<c> → { email, inst } (10 min)
   // msg:<chat>:<message id> → { inst, site, page } (30 days) · last:<chat> → the same, for plain messages
+  // spec 42: pending:<telegram user> → { email, inst } (10 min, between /start and managed_bot) · moved:<inst>:<email> (the
+  // switch offer, sent once) · tgbot:<inst>:<email> → { bot, username, owner, conn } (kept through a Disconnect, without conn)
   const tg = db.table("cloud_telegram");
   const secret = TOKEN ? createHash("sha256").update(`ak-telegram:${TOKEN}`).digest("hex").slice(0, 48) : "";
   const sent = new Map(); // "<instance>:<notify id>" → that send (10 min), so a retried /cloud/notify sends once
@@ -24,7 +31,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   let name = null;
   const botName = () => (name ??= (async () => {
     const me = await bot("getMe", {});
-    await bot("setWebhook", { url: `${BASE}/cloud/telegram/webhook`, secret_token: secret, allowed_updates: ["message", "callback_query"] });
+    await bot("setWebhook", { url: `${BASE}/cloud/telegram/webhook`, secret_token: secret, allowed_updates: ["message", "callback_query", "managed_bot"] });
     return me.username;
   })().catch((e) => { name = null; throw e; }));
   if (TOKEN) botName().catch((e) => console.error("telegram webhook", e.message)); // (re)point the webhook at boot
@@ -58,7 +65,61 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     await bot("sendMessage", { chat_id: link.chat, text: "Disconnected from Agent Keyboard. You won't get any more messages here." }).catch(() => {});
   }
 
+  // ─── spec 42: members' own bots ───
+  const TG = "https://api.telegram.org/bot";
+  /** A call as a member's bot, with its token (only while handing it over). */
+  const as = (token, method, body = {}) => fetch(TG + token + "/" + method, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15e3) }).then((r) => r.json()).catch(() => ({}));
+  /** Hand `token` (bot `b`: { id, username }) to `inst` for `email`: connector, webhook, the Sprite. The bot's @username, or throws. */
+  async function handover(inst, email, owner, b, token) {
+    if (!inst.url) throw new Error("no Sprite URL");
+    const api = await spritesOf(inst), key = `tgbot:${inst.id}:${email}`;
+    const conn = (await api.createConnection({ name: `ak-tg-${inst.id}-${randomBytes(3).toString("hex")}`, base_api_url: TG + token, access_token: "unused", auth_method: "header", auth_header_prefix: "Bearer" })).id;
+    try {
+      await api.setPolicy(conn, inst.id); // only this Sprite
+      const secret = randomBytes(24).toString("hex");
+      if (!(await as(token, "setWebhook", { url: `${inst.url}/telegram/managed`, secret_token: secret, allowed_updates: ["message", "callback_query"] })).ok) throw new Error("setWebhook failed");
+      const code = await toSite(inst, "telegram/bot", { email, api: `https://api.sprites.dev/v1/gateway/custom_api/${conn}`, bot: b.username, owner, secret }).catch(() => 502);
+      if (code !== 200) throw Object.assign(new Error(`the site answered ${code}`), { code });
+    } catch (e) {
+      await api.removeConnection(conn).catch(() => {});
+      throw e;
+    }
+    const old = await tg.get(key);
+    if (old?.conn && old.conn !== conn) await api.removeConnection(old.conn).catch(() => {});
+    await tg.put(key, { bot: b.id, username: b.username, owner, conn });
+    await tg.update(`link:${email}`, (l) => l && { ...l, sites: l.sites.filter((x) => x !== inst.id) }); // its master-bot messages stop
+    return b.username;
+  }
+  const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${inst.domain} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
+  /** /start with a managed code: reuse their bot for that site, else offer to create one. */
+  async function startManaged(c, chat, say) {
+    const inst = await find(c.inst);
+    if (!inst) return say("That site isn't on Agent Keyboard anymore.");
+    const prior = await tg.get(`tgbot:${inst.id}:${c.email}`);
+    if (prior?.owner === chat) {
+      const token = await bot("replaceManagedBotToken", { user_id: prior.bot }).catch(() => null); // null: they deleted it
+      if (token) return handover(inst, c.email, chat, { id: prior.bot, username: prior.username }, token).then((n) => say(`Reconnected: @${n}. It's ${inst.domain} again; you can message it right away.`), (e) => say(failed(e, inst)));
+    }
+    await tg.put(`pending:${chat}`, { email: c.email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
+    const base = (inst.domain ?? "site").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 20);
+    return bot("sendMessage", { chat_id: chat, text: `Get your own bot for ${inst.domain}: tap Create my bot below, then confirm. It only talks to you, and only for this site.`,
+      reply_markup: { keyboard: [[{ text: "Create my bot", request_managed_bot: { request_id: 1, suggested_name: `${inst.domain} agent`.slice(0, 64), suggested_username: `${base}_agent_bot` } }]], one_time_keyboard: true, resize_keyboard: true } }).catch((e) => console.error("telegram offer", e.message));
+  }
+  /** Telegram made a bot for one of our pending /starts: hand it over. Other managed_bot updates (a token or owner change) are ignored. */
+  async function managedBot(mb) {
+    const owner = mb.user?.id, p = Number.isSafeInteger(owner) && mb.bot?.id ? await tg.take(`pending:${owner}`) : undefined;
+    if (!p) return;
+    const say = (text) => bot("sendMessage", { chat_id: owner, text, reply_markup: { remove_keyboard: true } }).catch(() => {});
+    const inst = await find(p.inst);
+    if (!inst) return say("That site isn't on Agent Keyboard anymore.");
+    const token = await bot("getManagedBotToken", { user_id: mb.bot.id }).catch(() => null);
+    if (!token) return say("Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
+    return handover(inst, p.email, owner, mb.bot, token).then((n) => say(`Open @${n} and tap Start. That's your bot for ${inst.domain}: your requests there report to it, and you can message it to ask for more.`), (e) => say(failed(e, inst)));
+  }
+
   async function update(u) {
+    if (u.managed_bot) return managedBot(u.managed_bot);
+    if (u.message?.managed_bot_created) return; // the managed_bot update does the work
     const cq = u.callback_query, tap = cq?.message && /^o(\d+)$/.exec(cq.data ?? "");
     if (cq) await bot("answerCallbackQuery", { callback_query_id: cq.id }).catch(() => {});
     // A tapped option button: its label, sent as a reply to the notification it's on.
@@ -70,6 +131,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (start) {
       const c = start[1] && /^[\w-]{8,64}$/.test(start[1]) ? await tg.take(`code:${start[1]}`) : undefined;
       if (!c) return say(`That link has expired. ${CONNECT}`);
+      if (c.managed) return startManaged(c, chat, say);
       const old = await tg.get(`chat:${chat}`); // one email per chat, one chat per email
       if (old && old.email !== c.email) await tg.del(`link:${old.email}`);
       const prev = await tg.get(`link:${c.email}`);
@@ -135,6 +197,13 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
         await Promise.all([tg.put(`msg:${link.chat}:${m.message_id}`, { ...to, exp: Date.now() + 30 * 864e5 }), tg.put(`last:${link.chat}`, to)]);
         return { sent: true };
       })();
+      // Spec 42: this Sprite can give them a bot of their own: offer the switch once (the link lasts 7 days).
+      if (b.managed === true) go.then(async () => {
+        if (!(await tg.add(`moved:${inst.id}:${email}`, { at: Date.now() }))) return;
+        const code = randomBytes(12).toString("base64url");
+        await tg.put(`code:${code}`, { email, inst: inst.id, managed: true, exp: Date.now() + 7 * 864e5 });
+        await bot("sendMessage", { chat_id: link.chat, text: `${inst.domain} can now have its own bot: a chat just for this site, that only you use. Switch with this link (it reuses this one tap, nothing else changes): https://t.me/${await botName()}?start=${code}`, link_preview_options: { is_disabled: true } });
+      }).catch((e) => console.error("telegram offer", e.message));
       if (key) {
         sent.set(key, go);
         go.catch(() => sent.delete(key)); // a failed send may be retried
@@ -147,12 +216,18 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (p === "/cloud/telegram/status") return send(res, 200, status(await tg.get(`link:${email}`), inst)), true;
     if (p === "/cloud/telegram/link") {
       const code = randomBytes(12).toString("base64url");
-      await tg.put(`code:${code}`, { email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
+      await tg.put(`code:${code}`, { email, inst: inst.id, ...(b.managed === true && { managed: true }), exp: Date.now() + 10 * 60e3 });
       return send(res, 200, { url: `https://t.me/${await botName()}?start=${code}` }), true;
     }
     if (p === "/cloud/telegram/sites") {
       const link = await tg.update(`link:${email}`, (l) => l && { ...l, sites: [...new Set(l.sites.filter((s) => s !== inst.id).concat(b.on === true ? [inst.id] : []))] });
       return send(res, 200, status(link, inst)), true;
+    }
+    if (p === "/cloud/telegram/unbot") { // spec 42: the Sprite already dropped the webhook; the connector goes, the bot's id stays
+      const key = `tgbot:${inst.id}:${email}`, rec = await tg.get(key);
+      if (rec?.conn) await (await spritesOf(inst)).removeConnection(rec.conn).catch((e) => (e.status === 404 ? null : console.error("telegram unbot", e.message)));
+      if (rec) await tg.put(key, { ...rec, conn: null });
+      return send(res, 200, { ok: true }), true;
     }
     if (p === "/cloud/telegram/unlink") return await unlink(email), send(res, 200, { ok: true }), true;
     return send(res, 404, { error: "not found" }), true;

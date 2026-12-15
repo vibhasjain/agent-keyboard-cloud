@@ -1628,7 +1628,7 @@ async function dispatch(req, res, u, s, b) {
 
 await importFiles({ db, DATA, open, tables: { insts, users, cfs, resends, accts, feedbacks } });
 const mcpServer = await mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase });
-const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite }); // spec 41
+const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf: async (inst) => sprites(await mint(open(inst.assertion))) }); // specs 41, 42
 every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), ...mcpServer.tables].map((t) => t.purge())));
 createServer(async (req, res) => {
   const u = new URL(req.url, BASE);
