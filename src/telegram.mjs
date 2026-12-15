@@ -102,8 +102,9 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     }
     await tg.put(`pending:${chat}`, { email: c.email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
     const base = (inst.domain ?? "site").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 20);
-    return bot("sendMessage", { chat_id: chat, text: `Get your own bot for ${inst.domain}: tap Create my bot below, then confirm. It only talks to you, and only for this site.`,
-      reply_markup: { keyboard: [[{ text: "Create my bot", request_managed_bot: { request_id: 1, suggested_name: `${inst.domain} agent`.slice(0, 64), suggested_username: `${base}_agent_bot` } }]], one_time_keyboard: true, resize_keyboard: true } }).catch((e) => console.error("telegram offer", e.message));
+    const name = `${inst.domain} agent`.slice(0, 64), link = `https://t.me/newbot/${await botName()}/${base}_agent_bot?name=${encodeURIComponent(name)}`; // fallback: some clients stall on the button
+    return bot("sendMessage", { chat_id: chat, text: `Get your own bot for ${inst.domain}: tap Create my bot below, then confirm. It only talks to you, and only for this site.\n\nIf the button doesn't open the bot setup, use this link instead: ${link}`,
+      reply_markup: { keyboard: [[{ text: "Create my bot", request_managed_bot: { request_id: 1, suggested_name: name, suggested_username: `${base}_agent_bot` } }]], one_time_keyboard: true, resize_keyboard: true } }).catch((e) => console.error("telegram offer", e.message));
   }
   /** Telegram made a bot for one of our pending /starts: hand it over. Other managed_bot updates (a token or owner change) are ignored. */
   async function managedBot(mb) {
