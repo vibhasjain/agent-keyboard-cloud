@@ -11,10 +11,12 @@ const b64 = (s) => Buffer.from(s).toString("base64");
 export async function claudeLoginStart(api, name) {
   const { out } = await api.exec(
     name,
-    `tmux kill-session -t ${S} 2>/dev/null; ` +
-      `tmux new-session -d -s ${S} -x 500 -y 60 "env -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude setup-token"; ` +
-      `for i in $(seq 40); do sleep 1; ${PANE} | grep -q oauth/authorize && break; done; ` +
-      `${PANE} | grep -o 'https://[^ ]*oauth/authorize[^ ]*' | head -1`,
+    // Two tries; the pane outlives Claude (sleep), so if it quit we can show why instead of tmux's "no server running".
+    `for a in 1 2; do tmux kill-session -t ${S} 2>/dev/null; ` +
+      `tmux new-session -d -s ${S} -x 500 -y 60 "env -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude setup-token; sleep 900"; ` +
+      `for i in $(seq 20); do sleep 1; ${PANE} 2>/dev/null | grep -q oauth/authorize && break 2; done; done; ` +
+      `P=$(${PANE} 2>/dev/null); U=$(echo "$P" | grep -o 'https://[^ ]*oauth/authorize[^ ]*' | head -1); ` +
+      `[ -n "$U" ] && echo "$U" || { echo "Claude didn't start its sign-in: $(echo "$P" | grep -v '^\\s*$' | tail -4)" >&2; exit 1; }`,
     { timeoutMs: 90_000 },
   );
   const url = out.split("\n").find((l) => l.startsWith("https://"));
