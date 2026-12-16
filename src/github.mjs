@@ -109,8 +109,9 @@ export async function addTag(token, fullName, tag, branch, hold) {
   if (hold && previous) return { path: null, previous };
   if (!Object.keys(changes).length) {
     if (current) return { path: current, previous: null }; // already there
-    // The usual places first, then any other index.html (e.g. frontend/index.html), shallowest first.
-    const others = pages.map((p) => p.path).filter((p) => /(^|\/)index\.html$/i.test(p)).sort((a, b) => a.split("/").length - b.split("/").length);
+    // The usual places first, then any other index.html (e.g. frontend/index.html), or a Next.js root layout / _document
+    // (no index.html in source; the tag is valid JSX), shallowest first.
+    const others = pages.map((p) => p.path).filter((p) => /(^|\/)index\.html$/i.test(p) || /(^|\/)(app\/layout|pages\/_document)\.[jt]sx?$/.test(p)).sort((a, b) => a.split("/").length - b.split("/").length);
     for (const path of new Set(["index.html", "public/index.html", "site/index.html", "docs/index.html", "src/index.html", ...others])) {
       const html = await read(path);
       const i = html?.toLowerCase().lastIndexOf("</body>") ?? -1;
@@ -118,7 +119,7 @@ export async function addTag(token, fullName, tag, branch, hold) {
     }
   }
   const paths = Object.keys(changes);
-  if (!paths.length) throw Object.assign(new Error("Couldn't find an index.html with a </body> to add it to. Paste the tag into your pages yourself."), { code: 422 });
+  if (!paths.length) throw Object.assign(new Error("Couldn't find an index.html or Next.js layout with a </body> to add it to. Paste the tag into your pages yourself."), { code: 422 });
   const ref = await gh(token, "GET", `/repos/${fullName}/git/ref/heads/${branch}`);
   const parent = await gh(token, "GET", `/repos/${fullName}/git/commits/${ref.object.sha}`);
   const t = await gh(token, "POST", `/repos/${fullName}/git/trees`, {

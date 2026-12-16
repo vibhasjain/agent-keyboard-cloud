@@ -315,7 +315,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
           r.pagesError ? `Cloudflare Pages hosting didn't finish: ${r.pagesError} Retry with site_action { site: "${f.sprite}", action: "pages" }.` : null,
           `Done. Site ${f.sprite}: ${r.url}`,
           `Open it signed in to the bar: ${open(f.sprite)}`,
-          !r.starter && !r.tagPath && !r.previous ? `We couldn't find an index.html for the bar. Add this tag before </body> on the site's pages:\n${r.tag}` : null,
+          !r.starter && !r.tagPath && !r.previous ? `We couldn't find an index.html or Next.js layout for the bar. Add this tag before </body> on the site's pages:\n${r.tag}` : null,
           r.previous ? `This site already had Agent Keyboard at ${r.previous.origin}. Ask the user whether to bring its notes, memory and settings over: they open ${BASE}/cloud/import/${f.sprite} and sign in to the old one once. Or start fresh: site_action { site: "${f.sprite}", action: "import-skip" }. The old bar stays on the site until they choose; either way it then switches to this one (they can still bring the notes over later).` : null,
           `Manage it at ${BASE}/dashboard.`,
         ].filter(Boolean).join("\n");
