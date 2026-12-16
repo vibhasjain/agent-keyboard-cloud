@@ -11,6 +11,8 @@
 // gets the connector's gateway URL (POST /sites/:id/telegram/bot). From then on we're out of that member's messages.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
+/** The host members know a site by: its custom domain, else the domain it was set up with (maybe the Sprite address). */
+const dom = (inst) => inst.customDomain?.host ?? inst.domain;
 export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf }) {
   const TOKEN = env.TELEGRAM_BOT_TOKEN ?? "";
   // link:<email> → { email, chat, sites: [instance ids] } · chat:<id> → { email } · code:<c> → { email, inst } (10 min)
@@ -90,7 +92,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     await tg.update(`link:${email}`, (l) => l && { ...l, sites: l.sites.filter((x) => x !== inst.id) }); // its master-bot messages stop
     return b.username;
   }
-  const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${inst.domain} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
+  const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${dom(inst)} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
   /** /start with a managed code: reuse their bot for that site, else offer to create one. */
   async function startManaged(c, chat, say) {
     const inst = await find(c.inst);
@@ -98,12 +100,12 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     const prior = await tg.get(`tgbot:${inst.id}:${c.email}`);
     if (prior?.owner === chat) {
       const token = await bot("replaceManagedBotToken", { user_id: prior.bot }).catch(() => null); // null: they deleted it
-      if (token) return handover(inst, c.email, chat, { id: prior.bot, username: prior.username }, token).then((n) => say(`Reconnected: @${n}. It's ${inst.domain} again; you can message it right away.`), (e) => say(failed(e, inst)));
+      if (token) return handover(inst, c.email, chat, { id: prior.bot, username: prior.username }, token).then((n) => say(`Reconnected: @${n}. It's ${dom(inst)} again; you can message it right away.`), (e) => say(failed(e, inst)));
     }
     await tg.put(`pending:${chat}`, { email: c.email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
-    const site = (inst.domain ?? "site").replace(/^www\./, "").replace(/^ak-(.+)-[a-z0-9]+\.sprites\.app$/, "$1").split(".")[0].replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 16) || "site"; // lingxiao.io -> lingxiao
+    const site = (dom(inst) ?? "site").replace(/^www\./, "").replace(/^ak-(.+)-[a-z0-9]+\.sprites\.app$/, "$1").split(".")[0].replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 16) || "site"; // lingxiao.io -> lingxiao
     const link = `https://t.me/newbot/${await botName()}/${site}_${Math.random().toString(36).slice(2, 5)}_bot?name=${encodeURIComponent(`${site} agent`)}`; // a random suffix: every member of a site gets their own bot, so the name alone would be taken
-    return bot("sendMessage", { chat_id: chat, text: `Tap the button below to create your own bot. Your ${inst.domain} agent will answer you there.`,
+    return bot("sendMessage", { chat_id: chat, text: `Tap the button below to create your own bot. Your ${dom(inst)} agent will answer you there.`,
       reply_markup: { inline_keyboard: [[{ text: "Create my bot", url: link }]] } }).catch((e) => console.error("telegram offer", e.message));
   }
   /** Telegram made a bot for one of our pending /starts: hand it over. Other managed_bot updates (a token or owner change) are ignored. */
@@ -115,7 +117,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (!inst) return say("That site isn't on Agent Keyboard anymore.");
     const token = await bot("getManagedBotToken", { user_id: mb.bot.id }).catch(() => null);
     if (!token) return say("Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
-    return handover(inst, p.email, owner, mb.bot, token).then((n) => say(`Open @${n} and tap Start. That's your bot for ${inst.domain}: your requests there report to it, and you can message it to ask for more.`), (e) => say(failed(e, inst)));
+    return handover(inst, p.email, owner, mb.bot, token).then((n) => say(`Open @${n} and tap Start. That's your bot for ${dom(inst)}: your requests there report to it, and you can message it to ask for more.`), (e) => say(failed(e, inst)));
   }
 
   async function update(u) {
@@ -153,11 +155,11 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     if (!to) return say("Nothing to answer yet. Reply to a notification once you get one.");
     const [link, inst] = await Promise.all([tg.get(`link:${email}`), find(to.inst)]);
     if (!inst) return say("That site isn't on Agent Keyboard anymore.");
-    const where = `${inst.domain}${to.page === "/" ? "" : to.page}`;
+    const where = `${dom(inst)}${to.page === "/" ? "" : to.page}`;
     if (!link?.sites?.includes(inst.id)) return say(`Telegram is off for ${where}, so nothing was sent. Turn it on from the bar's settings menu.`);
-    if (!member(inst, email)) return say(`You're no longer a member of ${inst.domain}.`);
+    if (!member(inst, email)) return say(`You're no longer a member of ${dom(inst)}.`);
     const code = await toSite(inst, "telegram/inbound", { email, text, page: to.page }, to.site).catch(() => 502);
-    if (code !== 200) return say(code === 403 ? `You're no longer a member of ${inst.domain}.` : code === 404 ? `${inst.domain} needs an update before it takes replies from Telegram.` : code === 410 ? "That sandbox is closed. Open the live site to continue." : `Couldn't send it (${code || "no answer"}). Try again in a minute.`);
+    if (code !== 200) return say(code === 403 ? `You're no longer a member of ${dom(inst)}.` : code === 404 ? `${dom(inst)} needs an update before it takes replies from Telegram.` : code === 410 ? "That sandbox is closed. Open the live site to continue." : `Couldn't send it (${code || "no answer"}). Try again in a minute.`);
     if (tap) await Promise.all([bot("editMessageReplyMarkup", { chat_id: chat, message_id: m.message_id }).catch(() => {}), say(`→ ${text}`)]);
     else if (replied) await bot("setMessageReaction", { chat_id: chat, message_id: m.message_id, reaction: [{ type: "emoji", emoji: "👀" }] }).catch(() => say("Sent."));
     else await say(`→ ${where}`);
@@ -203,7 +205,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
         if (!(await tg.add(`moved:${inst.id}:${email}`, { at: Date.now() }))) return;
         const code = randomBytes(12).toString("base64url");
         await tg.put(`code:${code}`, { email, inst: inst.id, managed: true, exp: Date.now() + 7 * 864e5 });
-        await bot("sendMessage", { chat_id: link.chat, text: `${inst.domain} can now have its own bot: a chat just for this site, that only you use. Switch with this link (it reuses this one tap, nothing else changes): https://t.me/${await botName()}?start=${code}`, link_preview_options: { is_disabled: true } });
+        await bot("sendMessage", { chat_id: link.chat, text: `${dom(inst)} can now have its own bot: a chat just for this site, that only you use. Switch with this link (it reuses this one tap, nothing else changes): https://t.me/${await botName()}?start=${code}`, link_preview_options: { is_disabled: true } });
       }).catch((e) => console.error("telegram offer", e.message));
       if (key) {
         sent.set(key, go);
