@@ -312,7 +312,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       if (f.step === "done") {
         const r = f.result;
         return [
-          r.pagesError ? `Cloudflare Pages hosting didn't finish: ${r.pagesError} Retry with site_action { site: "${f.sprite}", action: "pages" }.` : null,
+          r.pagesError ? `Hosting didn't finish: ${r.pagesError} Retry with site_action { site: "${f.sprite}", action: "pages" }.` : null,
           `Done. Site ${f.sprite}: ${r.url}`,
           `Open it signed in to the bar: ${open(f.sprite)}`,
           r.asked ? "The site's own agent is adding the bar now (it picks the right file for the framework and pushes); it shows up a couple of minutes after that." : !r.starter && !r.tagPath && !r.previous ? `We couldn't reach the site's agent to add the bar. Retry with site_action { site: "${f.sprite}", action: "tag" }, or add this tag before </body> on the site's pages:\n${r.tag}` : null,
@@ -376,8 +376,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("list_sites", { description: "The user's Agent Keyboard sites: status, repo, URLs, hosting and domain. its_agent says what THAT site's own agent may do to the other sites; it doesn't limit messaging that site, which works for any of them.", annotations: { readOnlyHint: true } }, async () =>
       text((await sites()).map((i) => ({
         site: i.id, name: i.siteId, status: i.status, repo: i.repo,
-        url: i.customDomain?.status === "active" ? `https://${i.customDomain.host}` : i.pages?.live ?? i.url,
-        hosting: i.pages?.state === "live" ? "Cloudflare Pages" : i.pages?.state ? `Cloudflare Pages: ${i.pages.state}${i.pages.error ? ` (${i.pages.error})` : ""}` : "not on Pages",
+        url: i.customDomain?.status === "active" ? `https://${i.customDomain.host}` : i.fly?.live ?? i.pages?.live ?? i.url,
+        hosting: i.fly ? `Fly (${i.fly.app}): ${i.fly.state}${i.fly.error ? ` (${i.fly.error})` : ""}` : i.pages?.state === "live" ? "Cloudflare Pages" : i.pages?.state ? `Cloudflare Pages: ${i.pages.state}${i.pages.error ? ` (${i.pages.error})` : ""}` : "not on Pages",
         domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state}${t.review ? ", needs review" : ""})`), auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
       }))));
     server.registerTool("site_action", {

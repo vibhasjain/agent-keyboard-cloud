@@ -186,7 +186,7 @@ function show(f) {
     }
   } else if (f.step === "done") {
     const r = f.result;
-    const pe = r.pagesError ? `<p class="err">Cloudflare Pages hosting didn't finish: ${esc(r.pagesError)} Retry it from the dashboard.</p>` : "";
+    const pe = r.pagesError ? `<p class="err">Hosting didn't finish: ${esc(r.pagesError)} Retry it from the dashboard.</p>` : "";
     const m = f.migrate, from = r.previous && esc(new URL(r.previous.origin).host);
     const mv = !r.previous || m === "skipped" ? "" : m === "done" ? `<p>Brought the notes and memory over from <b>${from}</b>. The dashboard shows what came over.</p>` : m === "running" ? `<p>Bringing the notes and memory over from <b>${from}</b>…</p>` : `<p>This site already had Agent Keyboard at <b>${from}</b>. Bring its notes and memory over? Its bar stays on your site until you choose; then it switches to this one.</p><div class="row"><a class="btn ghost" href="/cloud/import/${esc(f.sprite)}" target="_blank" rel="opener">Bring them over</a><a class="btn ghost" href="/dashboard">Decide on the dashboard</a></div>`;
     $app.innerHTML = pe + mv + (r.previous && !r.tagPath ? steps("done") : r.asked

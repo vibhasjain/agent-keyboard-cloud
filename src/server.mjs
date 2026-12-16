@@ -17,7 +17,7 @@ import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
 import { addTag, findTag, getRepo, gh, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
-import { TOKEN_URL, WORKFLOW, addPagesDomain, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
+import { TOKEN_URL, WORKFLOW, addPagesDomain, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, MANAGED, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
 import { provision, slug, spriteName } from "./provision.mjs";
 import { DAILY, FREE, MIN, TOPUPS, checkout, forward, stripeEvent } from "./billing.mjs";
 import { checkKey, deleteKey, ensureDomain, fqdn, getDomain, sendingKey, verifyDomain } from "./resend.mjs";
@@ -471,8 +471,8 @@ async function runSite(flow) {
   if (inst) await patch(inst.id, { ready: true }); // the dashboard's Bring them over un-grays
   // After Pages, so its push deploys through the workflow setupPages added.
   const asked = !!inst && !r.starter && !tagPath && !previous && (await askForTag(inst));
-  const pages = inst?.pages ?? {};
-  step(flow, "done", { result: { url: pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous, asked } });
+  const pages = inst?.pages ?? {}, fly = inst?.fly ?? {};
+  step(flow, "done", { result: { url: fly.live ?? pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : fly.state === "error" ? fly.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous, asked } });
 }
 
 const flowView = async (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, sprite: f.sprite, migrate: f.sprite && (await find(f.sprite))?.migrate?.state };
@@ -483,9 +483,11 @@ async function setupPages(id, ghToken, c) {
   const set = (pages) => patch(id, (i) => ({ pages: { ...i.pages, ...pages } }));
   try {
     const inst = (await find(id));
+    const gr = await getRepo(ghToken, inst.repo), live = gr.default_branch || "main";
+    const app = await flyApp(ghToken, inst.repo, live);
+    if (app) return await setupFly(id, ghToken, app, live);
     const token = open(c.token);
     await set({ state: "setting up", detail: "creating the Pages project", error: null });
-    const gr = await getRepo(ghToken, inst.repo), live = gr.default_branch || "main";
     const p = await ensureProject(token, c.accountId, inst.siteId, live, { id: gr.id, owner: gr.owner?.login, name: gr.name });
     await set({ detail: p.git ? `using your Pages project ${p.name}` : "adding the deploy workflow to your repo", project: p.name, sub: p.subdomain, git: !!p.git, created: p.created || (inst.pages?.created && inst.pages.project === p.name) });
     // A project already Git-connected to the repo deploys every push itself: a workflow too would deploy twice.
@@ -524,6 +526,91 @@ async function setupPages(id, ghToken, c) {
     await set({ state: "error", detail: "", permsUrl, error: perms ? "Agent Keyboard needs new GitHub permissions (secrets, variables, workflows). Accept them on GitHub, then try again." : e.message });
   }
 }
+// ---- Fly (spec #24): a repo that already deploys to Fly (fly.toml + Dockerfile at its root) deploys there on every push ----
+const FLY_WORKFLOW_PATH = ".github/workflows/agent-keyboard-fly.yml";
+const flyWorkflow = (live) => `# Added by Agent Keyboard: deploys every push to ${live} to Fly.
+name: Fly
+on:
+  push:
+    branches: [${JSON.stringify(live)}]
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: \${{ secrets.FLY_API_TOKEN }}
+`;
+const ghText = (ghToken, repo, path, ref) => gh(ghToken, "GET", `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`).then((f) => Buffer.from(f.content, "base64").toString("utf8"));
+/** The Fly app a repo deploys to: `app` in a root fly.toml next to a Dockerfile, else null (Pages). */
+async function flyApp(ghToken, repo, ref) {
+  const names = new Set((await gh(ghToken, "GET", `/repos/${repo}/contents/?ref=${encodeURIComponent(ref)}`)).map((f) => f.name));
+  if (!names.has("fly.toml") || !names.has("Dockerfile")) return null;
+  return (await ghText(ghToken, repo, "fly.toml", ref)).match(/^\s*app\s*=\s*["']([^"']+)["']/m)?.[1] ?? null;
+}
+const flyMemory = (app, live, own) => `${MANAGED}\n# Hosting\n\nThe site runs on Fly as the app \`${app}\` (fly.toml, Dockerfile): every push to \`${live}\` deploys it ${own ? `through the repo's own Fly deploy workflow` : "through the GitHub Actions workflow `.github/workflows/agent-keyboard-fly.yml` (flyctl deploy --remote-only)"}, about 2–4 minutes after the push → https://${app}.fly.dev. Never remove that workflow or the repo's FLY_API_TOKEN secret. Other branches don't deploy: there are no previews, so don't offer sandboxes.\n`;
+/** The Fly path: the user's own Fly token as the repo's FLY_API_TOKEN (auth.md tokens can't create deploy tokens; the
+ *  "fly-token" loop keeps it fresh), our deploy workflow unless the repo has one, a Pages deploy set up before removed
+ *  (it can't run a server), then the Sprite: the live branch, no sandboxes, the fly.dev origin and the agent's memory. */
+async function setupFly(id, ghToken, app, live) {
+  const set = (fly) => patch(id, (i) => ({ fly: { ...i.fly, ...fly } }));
+  const inst = (await find(id)), url = `https://${app}.fly.dev`;
+  // Pages and its custom domain don't apply to a Fly site (custom domains on Fly: later).
+  await patch(id, (i) => ({ pages: null, customDomain: null, fly: { ...i.fly, app, state: "setting up", detail: `connecting your Fly app ${app}`, error: null } }));
+  try {
+    const m = await mint(open(inst.assertion));
+    const r = await fetch(`https://api.machines.dev/v1/apps/${encodeURIComponent(app)}`, { headers: { Authorization: `Bearer ${m.access_token}` }, signal: AbortSignal.timeout(30e3) });
+    if (!r.ok) throw new Error(r.status === 404 ? `fly.toml names the app ${app}, which isn't in the Fly account connected here. Create it there (fly apps create ${app}) or fix fly.toml, then retry.` : `Fly answered ${r.status} for the app ${app}.`);
+    await set({ detail: "adding the deploy workflow to your repo" });
+    // A FLY_API_TOKEN the repo already had (theirs, likely long-lived) stays; ours is put there and refreshed.
+    const ours = inst.fly?.ours || !(await gh(ghToken, "GET", `/repos/${inst.repo}/actions/secrets/FLY_API_TOKEN`).then(() => true, (e) => (e.status === 404 ? false : Promise.reject(e))));
+    if (ours) await putSecret(ghToken, inst.repo, "FLY_API_TOKEN", m.access_token);
+    await set({ ours });
+    if (inst.pages?.project && !inst.pages.git) await removeDeploySetup(ghToken, inst.repo, WORKFLOW_PATH, "Remove the Cloudflare Pages deploy (the site deploys to Fly)");
+    const wfs = await gh(ghToken, "GET", `/repos/${inst.repo}/contents/.github/workflows?ref=${encodeURIComponent(live)}`).catch((e) => (e.status === 404 ? [] : Promise.reject(e)));
+    let own = false;
+    for (const f of wfs.filter((f) => /\.ya?ml$/.test(f.name) && f.path !== FLY_WORKFLOW_PATH)) own ||= /\bfly(ctl)?\s+deploy\b/.test(await ghText(ghToken, inst.repo, f.path, live));
+    // Our workflow's commit is a push to the live branch: it deploys right away.
+    if (!own) await writeFile(ghToken, inst.repo, live, FLY_WORKFLOW_PATH, flyWorkflow(live), "Deploy to Fly (Agent Keyboard)");
+    await set({ detail: "setting up the bar" });
+    const api = sprites(m);
+    const { out } = await api.exec(id, `. ~/ak.env; printf '%s\\n%s' "$SITES" "$EXTRA_ORIGINS"`, { timeoutMs: 60e3 });
+    const [sitesJson, had = ""] = out.trim().split("\n");
+    const sites = JSON.parse(sitesJson);
+    sites[0].branch = live;
+    delete sites[0].sandbox;
+    const extra = [...new Set([...had.split(",").filter(Boolean), url])].join(",");
+    const lines = `SITES=${shq(JSON.stringify(sites))}\nEXTRA_ORIGINS=${shq(extra)}\nAK_LIVE_URL=${shq(url)}\n`;
+    await api.exec(id, [
+      `grep -v -e '^SITES=' -e '^EXTRA_ORIGINS=' -e '^AK_LIVE_URL=' ~/ak.env > ~/ak.env.new`,
+      `printf %s ${shq(Buffer.from(lines).toString("base64"))} | base64 -d >> ~/ak.env.new`,
+      `chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env`,
+      `mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md && { grep '^<!-- ak-' ~/.claude/CLAUDE.md || true; } > ~/.ak-keep && printf %s ${shq(Buffer.from(flyMemory(app, live, own)).toString("base64"))} | base64 -d > ~/.claude/CLAUDE.md && sed 's/^/\\n/' ~/.ak-keep >> ~/.claude/CLAUDE.md`,
+      `sprite-env services restart ak`,
+    ].join(" && "), { timeoutMs: 120e3 });
+    await set({ state: "live", detail: "", branch: live, live: url, own });
+  } catch (e) {
+    console.error("fly", id, e.message);
+    const perms = /Resource not accessible by integration/.test(e.message);
+    await set({ state: "error", detail: "", error: perms ? "Agent Keyboard needs new GitHub permissions (secrets, variables, workflows). Accept them on GitHub, then try again." : e.message });
+  }
+}
+// The repo's FLY_API_TOKEN is the user's own Fly token, which lasts 24 h: put a fresh one there every 6 h.
+every("fly-token", 6 * 3600e3, async () => {
+  for (const inst of (await load("data->fly->>state=eq.live")).filter((i) => i.fly.ours)) {
+    try {
+      await fresh(inst.login);
+      const gu = await ghUser(inst.login);
+      if (!gu) throw new Error("GitHub sign-in expired");
+      await putSecret(gu.token, inst.repo, "FLY_API_TOKEN", (await mint(open(inst.assertion))).access_token);
+    } catch (e) { console.error("fly token", inst.id, e.message); }
+  }
+});
 /** The owner's Cloudflare token on a Sprite (and a line in the agent's memory unless it already knows), then restart the bar. */
 async function cfOnSprite(inst, c) {
   const lines = `CLOUDFLARE_API_TOKEN=${shq(open(c.token))}\nCLOUDFLARE_ACCOUNT_ID=${shq(c.accountId)}\n`;
@@ -823,6 +910,17 @@ async function act(inst, action, s, b) {
       const gu = await ghUser(s.login);
       await (gu ? removeDeploySetup(gu.token, inst.repo, WORKFLOW_PATH) : Promise.reject(new Error("signed out"))).catch((e) => { console.error("delete repo", inst.id, e.message); warnings.push(`We couldn't remove the Cloudflare deploy from ${inst.repo}. Delete ${WORKFLOW_PATH}, the CLOUDFLARE_API_TOKEN secret and the CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_PAGES_PROJECT variables there yourself.`); });
     }
+    if (inst.fly?.ours) {
+      // Its FLY_API_TOKEN stops being refreshed: take it and our workflow out rather than leave deploys failing.
+      await fresh(s.login);
+      const gu = await ghUser(s.login), gone = (e) => (e.status === 404 ? null : Promise.reject(e));
+      await (async () => {
+        if (!gu) throw new Error("signed out");
+        if (inst.fly.ours) await gh(gu.token, "DELETE", `/repos/${inst.repo}/actions/secrets/FLY_API_TOKEN`).catch(gone);
+        const f = await gh(gu.token, "GET", `/repos/${inst.repo}/contents/${FLY_WORKFLOW_PATH}`).catch(gone);
+        if (f?.sha) await gh(gu.token, "DELETE", `/repos/${inst.repo}/contents/${FLY_WORKFLOW_PATH}`, { message: "Remove the Fly deploy (Agent Keyboard site deleted)", sha: f.sha });
+      })().catch((e) => { console.error("delete fly", inst.id, e.message); warnings.push(`We couldn't remove the Fly deploy from ${inst.repo}. Delete ${FLY_WORKFLOW_PATH} and the FLY_API_TOKEN secret there yourself, or deploy with your own token.`); });
+    }
     const rk = await resendKey(inst.email);
     if (inst.mail?.keyId) await (rk ? deleteKey(rk, inst.mail.keyId) : Promise.reject(new Error("no key"))).catch(() => warnings.push("We couldn't delete the site's sending key on Resend. Delete it there yourself."));
     if (b?.offline === true && pg?.created) await (c ? deleteProject(open(c.token), c.accountId, pg.project) : Promise.reject(new Error("no token"))).catch((e) => { console.error("delete pages", inst.id, e.message); warnings.push(`We couldn't delete the Cloudflare Pages project ${pg.project}. Delete it there yourself.`); });
@@ -840,6 +938,7 @@ async function act(inst, action, s, b) {
 
 // The page the bar lives on: the custom domain or Pages, the Sprite, or the owner's own host.
 function siteUrl(inst) {
+  if (inst.fly?.state === "live") return inst.fly.live;
   const pg = inst.pages?.state === "live" && inst.pages;
   return pg ? (inst.customDomain?.status === "active" ? `https://${inst.customDomain.host}` : pg.live) : inst.starter ? inst.url : `https://${inst.domain}`;
 }
@@ -1423,7 +1522,7 @@ const routes = {
     const gu = await ghUser(s.login), list = await mine(s.email);
     // Sites already on Pages get the new token; the rest set up Pages (and get it even if that fails).
     for (const i of list.filter((i) => i.pages?.state === "live")) cfOnSprite(i, c).catch((e) => console.error("cloudflare", i.id, e.message));
-    if (gu) for (const i of list.filter((i) => !["live", "setting up"].includes(i.pages?.state))) {
+    if (gu) for (const i of list.filter((i) => !i.fly && !["live", "setting up"].includes(i.pages?.state))) {
       await patch(i.id, (c) => ({ pages: { ...c.pages, state: "setting up", detail: "starting", error: null, permsUrl: null } }));
       setupPages(i.id, gu.token, c);
     }
@@ -1673,9 +1772,9 @@ async function dispatch(req, res, u, s, b) {
       if (m[2] === "pages") {
         const gu = await ghUser(s.login), c = await cfs.get(s.email);
         if (!gu) return send(res, 401, { error: "Sign in with GitHub again" });
-        if (!c) return send(res, 400, { error: "Connect Cloudflare first" });
-        if (inst.pages?.state === "setting up") return send(res, 409, { error: "Already setting up" });
-        await patch(inst.id, (c) => ({ pages: { ...c.pages, state: "setting up", detail: "starting", error: null, permsUrl: null } }));
+        if (!c && !inst.fly) return send(res, 400, { error: "Connect Cloudflare first" });
+        if (inst.pages?.state === "setting up" || inst.fly?.state === "setting up") return send(res, 409, { error: "Already setting up" });
+        await patch(inst.id, (c) => (c.fly ? { fly: { ...c.fly, state: "setting up", detail: "starting", error: null } } : { pages: { ...c.pages, state: "setting up", detail: "starting", error: null, permsUrl: null } }));
         setupPages(inst.id, gu.token, c);
         return send(res, 200, { ok: true });
       }
