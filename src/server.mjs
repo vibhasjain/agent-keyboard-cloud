@@ -735,6 +735,23 @@ function wake(inst) {
     .catch((e) => console.error("cron wake", inst.id, e.message)) // wakeAt stays, so the next pass tries again
     .finally(() => waking.delete(inst.id));
 }
+// Sprites 2 can drop a service it was told to keep: on 2026-12-16 xiaochen.dev's Sprite resumed on a new host with only
+// its platform `http` entry, ak got a SIGTERM and was gone, and the bar 502'd until ak was recreated by hand. The Sprite's
+// manifest (read without waking it; older Sprites have none) shows that; recreate ak as sprite-install.sh does, unless an
+// install is running (it deletes and recreates ak itself) or the Sprite says ak is there after all.
+const REVIVE = `[ -x ~/ak-run.sh ] && ! pgrep -f sprite-install >/dev/null && ! sprite-env services list | grep -q '"ak"' && ` +
+  `timeout 60 sprite-env services create ak --cmd "$HOME/ak-run.sh" --http-port 8080`;
+every("revive-ak", 600e3, async () => {
+  for (const inst of await load()) {
+    try {
+      const api = sprites(await mint(open(inst.assertion)));
+      const svc = (await api.get(inst.id)).service_manifest?.services;
+      if (!svc || svc.ak) continue;
+      console.log("revive ak", inst.id);
+      await api.detach(inst.id, REVIVE);
+    } catch (e) { console.error("revive ak", inst.id, e.message); }
+  }
+});
 every("wake", 60e3, async () => {
   for (const inst of await load(`data->>wakeAt=lte.${encodeURIComponent(new Date().toISOString())}`)) wake(inst); // only the due rows (indexed: schema.sql); same-format UTC ISO strings sort as times
   const s = await states.get("wake:server");
