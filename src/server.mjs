@@ -881,7 +881,7 @@ async function placeTag(inst) {
 async function askForTag(inst) {
   const text = `[Agent Keyboard setup] Add the Agent Keyboard bar to this site, so it loads on every page. Inspect the repo and pick the right place for how this site is built: e.g. index.html for plain HTML, Vite or CRA; the root layout (app/layout) or pages/_document for Next.js; the base layout or template for Astro, SvelteKit, Nuxt, Jekyll, Hugo, Django, Rails and the like. Add this exact tag there once, at the end of <body> (a plain <script> is fine in JSX):
 ${inst.tag}
-If the site already loads another Agent Keyboard bar (a <script> whose src ends in /widget.js with a data-site attribute), replace that tag with this one wherever it appears, keeping its other data-* attributes (data-accent, data-theme…) that this tag doesn't set. Change nothing else. If the site has a build step, run it to check it still builds. Commit as "Add the Agent Keyboard bar" and push. Then tell the owner in a sentence or two which file you changed and that the site redeploys in a minute or two.`;
+If the site already loads another Agent Keyboard bar (a <script> tag, or code that loads a script, whose src ends in /widget.js with a data-site), point it at this one instead wherever it appears: this tag's src, data-site and data-summon, keeping its other data-* settings (data-accent, data-theme…) and any logic around it. If this tag's src is already there and no other bar is, change nothing. Change nothing else. If the site has a build step, run it to check it still builds. Commit as "Add the Agent Keyboard bar" and push. Then tell the owner in a sentence or two which file you changed and that the site redeploys in a minute or two.`;
   try {
     const code = await toSite(inst, "messages", { text, page: "/", sender: "Agent Keyboard" });
     if (code !== 200) throw new Error(`answered ${code}`);
@@ -921,7 +921,7 @@ async function runImport(inst, auth) {
   if (busy) return { error: "Already bringing them over" };
   try {
     const api = sprites(await mint(open(inst.assertion)));
-    const payload = Buffer.from(JSON.stringify({ origin: inst.previous.origin, site: inst.previous.siteId, ...auth })).toString("base64");
+    const payload = Buffer.from(JSON.stringify({ origin: inst.previous.origin, site: inst.previous.siteId ?? inst.siteId, ...auth })).toString("base64");
     const { out } = await api.exec(inst.id, `. ~/ak.env; printf %s ${shq(payload)} | base64 -d | curl -sS -X POST "http://127.0.0.1:$PORT/sites/${inst.siteId}/import" -H "x-ak-internal: $AK_INTERNAL_SECRET" -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}'`, { timeoutMs: 600e3 });
     const lines = out.trim().split("\n"), code = Number(lines.pop());
     const r = JSON.parse(lines.join("\n") || "{}");
@@ -1500,7 +1500,7 @@ async function dispatch(req, res, u, s, b) {
     if (req.method === "GET" && im) {
       const inst = s && (await find(im[1]));
       if (!inst?.previous || inst.email !== s.email) return send(res, 404, "Nothing to bring over.", "text/plain; charset=utf-8");
-      const { origin, siteId } = inst.previous;
+      const { origin } = inst.previous, siteId = inst.previous.siteId ?? inst.siteId; // the code didn't say: often the same slug
       if (im[2]) {
         if (u.searchParams.get("origin") !== origin || u.searchParams.get("site") !== siteId || !u.searchParams.get("token")) return send(res, 400, "That link doesn't match this site.", "text/plain; charset=utf-8");
         const r = await runImport(inst, { token: u.searchParams.get("token") });

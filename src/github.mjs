@@ -77,12 +77,37 @@ function previousOf(old) {
   return /^https?:\/\//.test(src ?? "") && siteId ? { origin: src.replace(/\/widget\.js([?#].*)?$/, ""), siteId } : null;
 }
 
+// A bar loaded from code (document.createElement("script"), a <Script> component…): another server's widget.js URL as a
+// string, outside a plain tag. Counted only when that server answers /health as Agent Keyboard (not some vendor's widget.js).
+const BAR_URL = /["'`](https?:\/\/[^"'`\s]+?)\/widget\.js(?:[?#][^"'`\s]*)?["'`]/g;
+const isBar = new Map();
+const barServer = (origin) => {
+  if (!isBar.has(origin)) isBar.set(origin, fetch(`${origin}/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).then((j) => j?.service === "agent-keyboard", () => false));
+  return isBar.get(origin);
+};
+/** The site id such code sets: a literal (data-site="x", dataset.site = "x", setAttribute("data-site", "x")), or the
+ *  string constant it names (dataset.site = SITE_ID … const SITE_ID = "x"). Null if neither. */
+function siteIdIn(code) {
+  const lit = code.match(/(?:data-site["']?\s*[:=,]\s*\{?|dataset\.site\s*=\s*)(["'`])([\w-]+)\1/);
+  if (lit) return lit[2];
+  const id = code.match(/(?:data-site["']?\s*[:=,]\s*\{?|dataset\.site\s*=\s*)([A-Za-z_$][\w$]*)/)?.[1];
+  return (id && code.match(new RegExp(`\\b${id.replace(/\$/g, "\\$")}\\s*[:=]\\s*["'\`]([\\w-]+)["'\`]`))?.[1]) ?? null;
+}
+/** Another Agent Keyboard bar loaded from code in this file: its { origin, siteId (null if unknown) }, or null. */
+async function injectedBar(code, src) {
+  for (const [, origin] of code.replace(OLD_BAR, "").matchAll(BAR_URL)) {
+    if (!src.startsWith(`${origin}/`) && (await barServer(origin))) return { origin, siteId: siteIdIn(code) };
+  }
+  return null;
+}
+
 /**
  * Put the bar's script tag on the site. Other Agent Keyboard bars (an older instance, or self-hosted)
  * are swapped for it on every .html page (and in code files that write the tag), keeping their data-* settings, so each page has one bar.
  * With none, it goes before </body> in the site's index.html when that's its only HTML page (else it throws, code 422). One commit. Returns { path: the first
  * page changed, previous: the replaced bar's { origin, siteId } or null }. With `hold`, a site that already has
  * another bar is left as it is ({ path: null, previous }): it switches once its notes are brought over or skipped.
+ * A bar loaded from code isn't rewritten here: that throws (code 422) for the site's agent to swap.
  */
 export async function addTag(token, fullName, tag, branch, hold) {
   branch ??= (await getRepo(token, fullName)).default_branch;
@@ -93,15 +118,18 @@ export async function addTag(token, fullName, tag, branch, hold) {
   };
   const pages = await listPages(token, fullName, branch);
   const changes = {};
-  let current = null, previous = null;
+  let current = null, previous = null, coded = false;
   for (const { path } of pages) {
     const html = await read(path);
     if (!html) continue;
     if (html.includes(src)) current ??= path;
+    const inj = await injectedBar(html, src);
+    if (inj) { previous ??= inj; coded = true; }
     const next = html.replace(OLD_BAR, (old) => (old.includes(src) ? old : ((previous ??= previousOf(old)), mergeTag(tag, old))));
     if (next !== html) changes[path] = next;
   }
   if (hold && previous) return { path: null, previous };
+  if (coded) throw Object.assign(new Error("Another bar is loaded from code: the site's agent swaps it."), { code: 422 });
   if (!Object.keys(changes).length) {
     if (current) return { path: current, previous: null }; // already there
     // Only a site whose one HTML page is an index.html in the usual place, and no framework (a single page, Vite, CRA). Anything else
@@ -151,6 +179,7 @@ export async function findTag(token, fullName, tag, branch) {
     const html = f?.content ? Buffer.from(f.content, "base64").toString("utf8") : "";
     if (html.includes(src)) path ??= t.path;
     for (const old of html.match(OLD_BAR) ?? []) if (!old.includes(src)) previous ??= previousOf(old);
+    previous ??= await injectedBar(html, src);
   }
   return { path, previous };
 }
