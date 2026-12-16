@@ -189,10 +189,13 @@ function show(f) {
     const pe = r.pagesError ? `<p class="err">Cloudflare Pages hosting didn't finish: ${esc(r.pagesError)} Retry it from the dashboard.</p>` : "";
     const m = f.migrate, from = r.previous && esc(new URL(r.previous.origin).host);
     const mv = !r.previous || m === "skipped" ? "" : m === "done" ? `<p>Brought the notes and memory over from <b>${from}</b>. The dashboard shows what came over.</p>` : m === "running" ? `<p>Bringing the notes and memory over from <b>${from}</b>…</p>` : `<p>This site already had Agent Keyboard at <b>${from}</b>. Bring its notes and memory over? Its bar stays on your site until you choose; then it switches to this one.</p><div class="row"><a class="btn ghost" href="/cloud/import/${esc(f.sprite)}" target="_blank" rel="opener">Bring them over</a><a class="btn ghost" href="/dashboard">Decide on the dashboard</a></div>`;
-    $app.innerHTML = pe + mv + (r.previous && !r.tagPath ? steps("done") : r.starter || r.tagPath
+    $app.innerHTML = pe + mv + (r.previous && !r.tagPath ? steps("done") : r.asked
+      ? `<p><b>Done.</b> Your site is live at <a href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">${esc(r.url)}</a>. Its agent is adding the bar now: it looks at how the site is built, puts the tag in the right place and pushes. Give it a couple of minutes, then open your site from here and you're signed in to the bar.</p>
+         <div class="row"><a class="btn" href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">Open your site</a><a class="btn ghost" href="/dashboard">Dashboard</a></div>${steps("done")}`
+      : r.starter || r.tagPath
       ? `<p><b>Done.</b> Your site is live with the bar on it, at <a href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">${esc(r.url)}</a>. Open it from here and you're already signed in to the bar: tap it and tell it what to build.</p>
          <div class="row"><a class="btn" href="/cloud/open/${esc(f.sprite)}" target="_blank" rel="noopener">Open your site</a><a class="btn ghost" href="/dashboard">Dashboard</a></div>${steps("done")}`
-      : `<p><b>Done.</b> We couldn't find an <code>index.html</code> to add the bar to, so add this tag to your site's pages (before <code>&lt;/body&gt;</code>) and push. Once it's live, open your site from the dashboard and you're signed in to the bar.</p><pre>${esc(r.tag)}</pre>
+      : `<p><b>Done.</b> We couldn't reach your site's agent to add the bar, so add this tag (or tap <b>Add the tag for me</b> on the dashboard) to your site's pages (before <code>&lt;/body&gt;</code>) and push. Once it's live, open your site from the dashboard and you're signed in to the bar.</p><pre>${esc(r.tag)}</pre>
          <div class="row"><button class="btn" id="copy">Copy</button><a class="btn ghost" href="/dashboard">Dashboard</a></div>${steps("done")}`);
     const c = document.getElementById("copy");
     if (c) c.onclick = () => navigator.clipboard.writeText(r.tag).then(() => (c.textContent = "Copied"));

@@ -3,7 +3,7 @@
 
 const API = "https://api.github.com";
 
-async function gh(token, method, path, body) {
+export async function gh(token, method, path, body) {
   const res = await fetch(`${API}${path}`, {
     method,
     headers: {
@@ -62,15 +62,6 @@ export async function addDeployKey(token, fullName, title, key) {
 
 const OLD_BAR = /<script\b(?=[^>]*\/widget\.js["'])(?=[^>]*\bdata-site=)[^>]*>\s*<\/script>/gi;
 
-/** The new tag, carrying over the old tag's data-* settings it doesn't set itself (data-accent, data-theme…). */
-function mergeTag(tag, old) {
-  const extra = [...old.matchAll(/\s(data-[\w-]+)(?:=("[^"]*"|'[^']*'|[^\s>]+))?/g)]
-    .filter((m) => !new RegExp(`\\s${m[1]}[\\s=>]`).test(tag))
-    .map((m) => m[0])
-    .join("");
-  return tag.replace(/><\/script>$/, `${extra}></script>`);
-}
-
 /** Where an old bar tag pointed: its server's base URL (the src minus /widget.js) and site id (null for a relative src). */
 function previousOf(old) {
   const src = old.match(/\ssrc=["']?([^"'\s>]+)/)?.[1], siteId = old.match(/\sdata-site=["']?([^"'\s>]+)/)?.[1];
@@ -78,57 +69,26 @@ function previousOf(old) {
 }
 
 /**
- * Put the bar's script tag on the site. Other Agent Keyboard bars (an older instance, or self-hosted)
- * are swapped for it on every .html page (and in code files that write the tag), keeping their data-* settings, so each page has one bar.
- * With none, it goes into the site's index.html before </body>. One commit. Returns { path: the first
- * page changed, previous: the replaced bar's { origin, siteId } or null }. With `hold`, a site that already has
- * another bar is left as it is ({ path: null, previous }): it switches once its notes are brought over or skipped.
+ * Where the bar's tag stands in the repo (read only; the site's own agent adds it, see askForTag). Looks through pages and
+ * code that writes tags (a layout component, a Pages Function…), not dependencies or build output. Returns { path: the
+ * first file that loads this tag's widget.js, or null; previous: another Agent Keyboard bar's { origin, siteId }, or null }.
  */
-export async function addTag(token, fullName, tag, branch, hold) {
+export async function findTag(token, fullName, tag, branch) {
   branch ??= (await getRepo(token, fullName)).default_branch;
   const src = tag.match(/src="([^"]+)"/)[1];
-  const read = async (path) => {
-    const f = await gh(token, "GET", `/repos/${fullName}/contents/${path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
-    return f?.content ? Buffer.from(f.content, "base64").toString("utf8") : null;
-  };
   const { tree } = await gh(token, "GET", `/repos/${fullName}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
-  // Pages, and code that writes the tag itself (a Pages Function, a layout component…); not dependencies or build output.
   const pages = tree
     .filter((t) => t.type === "blob" && t.size < 512e3 && /\.(html?|[cm]?[jt]sx?|vue|svelte|astro|php|py|rb|go|liquid|njk|hbs|erb|ejs)$/i.test(t.path) && !/(^|\/)(node_modules|vendor|dist|build|out|\.next|\.svelte-kit|_site)\//.test(t.path) && !/\.min\.js$/.test(t.path))
     .sort((a, b) => /\.html?$/i.test(b.path) - /\.html?$/i.test(a.path))
     .slice(0, 300);
-  const changes = {};
-  let current = null, previous = null;
-  for (const { path } of pages) {
-    const html = await read(path);
-    if (!html) continue;
-    if (html.includes(src)) current ??= path;
-    const next = html.replace(OLD_BAR, (old) => (old.includes(src) ? old : ((previous ??= previousOf(old)), mergeTag(tag, old))));
-    if (next !== html) changes[path] = next;
+  let path = null, previous = null;
+  for (const t of pages) {
+    const f = await gh(token, "GET", `/repos/${fullName}/contents/${t.path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+    const html = f?.content ? Buffer.from(f.content, "base64").toString("utf8") : "";
+    if (html.includes(src)) path ??= t.path;
+    for (const old of html.match(OLD_BAR) ?? []) if (!old.includes(src)) previous ??= previousOf(old);
   }
-  if (hold && previous) return { path: null, previous };
-  if (!Object.keys(changes).length) {
-    if (current) return { path: current, previous: null }; // already there
-    // The usual places first, then any other index.html (e.g. frontend/index.html), or a Next.js root layout / _document
-    // (no index.html in source; the tag is valid JSX), shallowest first.
-    const others = pages.map((p) => p.path).filter((p) => /(^|\/)index\.html$/i.test(p) || /(^|\/)(app\/layout|pages\/_document)\.[jt]sx?$/.test(p)).sort((a, b) => a.split("/").length - b.split("/").length);
-    for (const path of new Set(["index.html", "public/index.html", "site/index.html", "docs/index.html", "src/index.html", ...others])) {
-      const html = await read(path);
-      const i = html?.toLowerCase().lastIndexOf("</body>") ?? -1;
-      if (i >= 0) { changes[path] = `${html.slice(0, i)}${tag}\n${html.slice(i)}`; break; }
-    }
-  }
-  const paths = Object.keys(changes);
-  if (!paths.length) throw Object.assign(new Error("Couldn't find an index.html or Next.js layout with a </body> to add it to. Paste the tag into your pages yourself."), { code: 422 });
-  const ref = await gh(token, "GET", `/repos/${fullName}/git/ref/heads/${branch}`);
-  const parent = await gh(token, "GET", `/repos/${fullName}/git/commits/${ref.object.sha}`);
-  const t = await gh(token, "POST", `/repos/${fullName}/git/trees`, {
-    base_tree: parent.tree.sha,
-    tree: paths.map((path) => ({ path, mode: "100644", type: "blob", content: changes[path] })),
-  });
-  const c = await gh(token, "POST", `/repos/${fullName}/git/commits`, { message: "Add the Agent Keyboard bar", tree: t.sha, parents: [ref.object.sha] });
-  await gh(token, "PATCH", `/repos/${fullName}/git/refs/heads/${branch}`, { sha: c.sha });
-  return { path: paths[0], previous };
+  return { path, previous };
 }
 
 /** An Actions secret, sealed to the repo's public key (libsodium sealed box, as GitHub requires). */

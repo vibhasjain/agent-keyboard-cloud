@@ -16,7 +16,7 @@ import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
-import { addTag, getRepo, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
+import { findTag, getRepo, gh, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
 import { TOKEN_URL, WORKFLOW, addPagesDomain, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
 import { provision, slug, spriteName } from "./provision.mjs";
 import { DAILY, FREE, MIN, TOPUPS, checkout, forward, stripeEvent } from "./billing.mjs";
@@ -85,7 +85,7 @@ const eventsUrl = (email) => {
   const e64 = Buffer.from(email).toString("base64url"), exp = Date.now() + 24 * 3600e3;
   return `${env.FLY_APP_NAME ? `https://${env.FLY_APP_NAME}.fly.dev` : BASE}/cloud/events?t=${e64}.${exp}.${mac(`events ${email} ${exp}`)}`;
 };
-const pub = ({ assertion, joins, ...i }) => i; // never send the assertion (or teammates' join tokens) anywhere
+const pub = ({ assertion, joins, ...i }) => ({ ...i, asking: asking(i) }); // never send the assertion (or teammates' join tokens) anywhere
 
 // ---- sessions: signed cookie {login,email,exp}; the GitHub user token stays in memory ----
 const mac = (s) => createHmac("sha256", KEY).update(s).digest("base64url");
@@ -448,9 +448,9 @@ async function runSite(flow) {
     { assertion: flow.assertion, email: flow.email, repo: flow.repo, domain: flow.domain, name: flow.name, siteId: flow.siteId, ref: REF, githubToken: user.token, supabase, ...(ours ? { claudeEnv: oursEnv(token) } : { connector: conn }) },
     (d) => setFlow(flow, { detail: d }),
   );
-  // A brought site gets the tag committed to its index.html; if there isn't one, the page shows it to paste.
-  // One with an older bar keeps it until its notes are brought over or skipped (swapBar).
-  const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await addTag(user.token, r.repo, r.tag, undefined, true).catch(() => ({ path: null, previous: null }));
+  // A brought site's own agent adds the tag once it's hosted (askForTag, below). One with an older bar keeps it until
+  // its notes are brought over or skipped (swapBar).
+  const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await findTag(user.token, r.repo, r.tag).catch(() => ({ path: null, previous: null }));
   await insts.put(r.sprite, { id: r.sprite, tagPath, previous, email: flow.email, login: flow.login, siteId: r.siteId, repo: r.repo, domain: r.domain, url: r.url, connection: r.connection, starter: r.starter, tag: r.tag, feedback: r.feedback, via: flow.via, ready: false, ref: REF, version, ...(ours ? { aiKey: sha(token) } : {}), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), assertion: seal(flow.assertion) });
   notify(flow.email);
   // Every site is hosted on Cloudflare Pages (connected before the flow starts).
@@ -469,8 +469,10 @@ async function runSite(flow) {
     inst = await find(r.sprite);
   }
   if (inst) await patch(inst.id, { ready: true }); // the dashboard's Bring them over un-grays
+  // After Pages, so its push deploys through the workflow setupPages added.
+  const asked = !!inst && !r.starter && !tagPath && !previous && (await askForTag(inst));
   const pages = inst?.pages ?? {};
-  step(flow, "done", { result: { url: pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous } });
+  step(flow, "done", { result: { url: pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous, asked } });
 }
 
 const flowView = async (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, sprite: f.sprite, migrate: f.sprite && (await find(f.sprite))?.migrate?.state };
@@ -854,19 +856,48 @@ async function sandboxHandoff(req, res) {
   return token ? send(res, 200, { token_hash: token }) : send(res, 502, { error: "couldn't mint a handoff token" });
 }
 // ---- spec 19: bring an older bar's notes, memory, settings and skills over ----
-/** Swap the older bar for this one, once its notes came over or the user started fresh. Returns the page changed, or null
- *  (GitHub sign-in expired, or it failed: the dashboard then offers "Add the tag for me"). */
+/** Swap the older bar for this one, once its notes came over or the user started fresh: the site's agent does it.
+ *  Returns whether it was asked (if not, the dashboard offers "Add the tag for me"). */
 async function swapBar(id) {
   const inst = (await find(id));
-  if (!inst || inst.tagPath || inst.starter) return null;
-  await fresh(inst.login);
-  const gu = await ghUser(inst.login);
-  if (!gu) return null;
+  return !!inst && !inst.tagPath && !inst.starter && askForTag(inst);
+}
+/** The site's own agent puts the bar's tag on the site: it inspects the repo, picks the right file for its framework,
+ *  swaps out an older bar, checks the build and pushes. We watch the repo for the tag (watchTag). Returns whether it was asked. */
+async function askForTag(inst) {
+  const text = `[Agent Keyboard setup] Add the Agent Keyboard bar to this site, so it loads on every page. Inspect the repo and pick the right place for how this site is built: e.g. index.html for plain HTML, Vite or CRA; the root layout (app/layout) or pages/_document for Next.js; the base layout or template for Astro, SvelteKit, Nuxt, Jekyll, Hugo, Django, Rails and the like. Add this exact tag there once, at the end of <body> (a plain <script> is fine in JSX):
+${inst.tag}
+If the site already loads another Agent Keyboard bar (a <script> whose src ends in /widget.js with a data-site attribute), replace that tag with this one wherever it appears, keeping its other data-* attributes (data-accent, data-theme…) that this tag doesn't set. Change nothing else. If the site has a build step, run it to check it still builds. Commit as "Add the Agent Keyboard bar" and push. Then tell the owner in a sentence or two which file you changed and that the site redeploys in a minute or two.`;
   try {
-    const { path } = await addTag(gu.token, inst.repo, inst.tag);
-    await patch(id, { tagPath: path });
-    return path;
-  } catch (e) { console.error("swap bar", id, e.message); return null; }
+    const code = await toSite(inst, "messages", { text, page: "/", sender: "Agent Keyboard" });
+    if (code !== 200) throw new Error(`answered ${code}`);
+  } catch (e) { console.error("ask for tag", inst.id, e.message); return false; }
+  await patch(inst.id, { tagAsked: new Date().toISOString() });
+  watchTag(inst.id);
+  return true;
+}
+const watching = new Set();
+const asking = (i) => !i.tagPath && Date.now() - Date.parse(i.tagAsked ?? 0) < 20 * 60e3;
+/** Until the agent's push lands (up to 20 min): on each new commit to the live branch, look for the tag and record its file. */
+async function watchTag(id) {
+  if (watching.has(id)) return;
+  watching.add(id);
+  try {
+    let head = null;
+    for (const end = Date.now() + 20 * 60e3; Date.now() < end; await new Promise((ok) => setTimeout(ok, 20e3))) {
+      const inst = await find(id);
+      if (!inst || inst.tagPath) return;
+      await fresh(inst.login);
+      const gu = await ghUser(inst.login);
+      if (!gu) return;
+      const { default_branch: branch } = await getRepo(gu.token, inst.repo);
+      const sha = (await gh(gu.token, "GET", `/repos/${inst.repo}/commits/${encodeURIComponent(branch)}`)).sha;
+      if (sha === head) continue;
+      head = sha;
+      const { path, previous } = await findTag(gu.token, inst.repo, inst.tag, branch);
+      if (path && !previous) return void (await patch(id, { tagPath: path }));
+    }
+  } catch (e) { console.error("watch tag", id, e.message); } finally { watching.delete(id); }
 }
 // The Sprite's own server pulls the bundle from the old instance (POST /sites/:id/import, internal secret, loopback).
 async function runImport(inst, auth) {
@@ -883,7 +914,7 @@ async function runImport(inst, auth) {
     if (code !== 200) throw new Error(r.error ?? `import answered ${code}`);
     r.applied = await applyMoved(api, inst.id, r).catch((e) => (console.error("import apply", inst.id, e.message), null));
     const swapped = await swapBar(inst.id);
-    const report = importReport(r, inst.previous.origin) + (swapped ? " The bar on your site now points here; your host redeploys in a minute." : "");
+    const report = importReport(r, inst.previous.origin) + (swapped ? " Your site's agent is switching the bar on your site over to this one now; your host redeploys a minute or two after it pushes." : "");
     await patch(inst.id, { migrate: { state: "done", result: r, report, at: new Date().toISOString() } });
     return { ...r, report };
   } catch (e) {
@@ -1099,6 +1130,7 @@ const lastStatus = new Map(); // Sprite id -> its last status from Fly
 async function status(inst) {
   const c = inst.customDomain?.status === "pending" && Date.now() - (inst.customDomain.checkedAt ?? 0) > 30e3 && (await cfs.get(inst.email));
   if (c) { await checkDomain(inst.id, c); inst = (await find(inst.id)) ?? inst; }
+  if (asking(inst)) watchTag(inst.id); // picks the watch back up after a restart
   try {
     // Fly's Sprites API sometimes takes 10 s+: don't hold the dashboard for it. Past 2.5 s show the last status seen
     // (or "checking"); the lookup still finishes and is remembered for the next load.
@@ -1518,7 +1550,7 @@ async function dispatch(req, res, u, s, b) {
       }
       if (m[2] === "import-skip") {
         await patch(inst.id, { migrate: { state: "skipped" } });
-        return send(res, 200, { ok: true, path: await swapBar(inst.id) });
+        return send(res, 200, { ok: true, asked: await swapBar(inst.id) });
       }
       if (m[2] === "import") { // the notes-only fallback page, with the user's session on the old instance
         if (!inst.previous || typeof b?.bearer !== "string") return send(res, 400, { error: "Nothing to bring over" });
@@ -1575,11 +1607,9 @@ async function dispatch(req, res, u, s, b) {
         return send(res, 200, { ok: true, login: gu.login, github: added, link: `${BASE}/cloud/join/${token}` });
       }
       if (m[2] === "tag") {
-        const gu = await ghUser(s.login);
-        if (!gu || inst.starter) return send(res, gu ? 400 : 401, { error: gu ? "Starter sites already have the bar" : "Sign in with GitHub again" });
-        const { path, previous } = await addTag(gu.token, inst.repo, inst.tag);
-        await patch(inst.id, { tagPath: path, previous: inst.previous ?? previous });
-        return send(res, 200, { ok: true, path });
+        if (inst.starter) return send(res, 400, { error: "Starter sites already have the bar" });
+        if (!(await askForTag(inst))) return send(res, 502, { error: "Couldn't reach your site's agent. Try again in a minute, or add the tag yourself." });
+        return send(res, 200, { ok: true });
       }
       if (m[2] === "domain" || m[2] === "domain-remove") {
         const c = (await cfs.get(s.email));
