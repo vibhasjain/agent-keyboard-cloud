@@ -101,8 +101,8 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       if (token) return handover(inst, c.email, chat, { id: prior.bot, username: prior.username }, token).then((n) => say(`Reconnected: @${n}. It's ${inst.domain} again; you can message it right away.`), (e) => say(failed(e, inst)));
     }
     await tg.put(`pending:${chat}`, { email: c.email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
-    const base = (inst.domain ?? "site").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 20); // a random suffix: every member of a site gets their own bot, so the name alone would be taken
-    const link = `https://t.me/newbot/${await botName()}/${base}_${Math.random().toString(36).slice(2, 6)}_bot?name=${encodeURIComponent(`${inst.domain} agent`.slice(0, 64))}`;
+    const site = (inst.domain ?? "site").replace(/^www\./, "").split(".")[0].replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 16) || "site"; // lingxiao.io -> lingxiao
+    const link = `https://t.me/newbot/${await botName()}/${site}_${Math.random().toString(36).slice(2, 5)}_bot?name=${encodeURIComponent(`${site} agent`)}`; // a random suffix: every member of a site gets their own bot, so the name alone would be taken
     return bot("sendMessage", { chat_id: chat, text: `Tap the button below to create your own bot. Your ${inst.domain} agent will answer you there.`,
       reply_markup: { inline_keyboard: [[{ text: "Create my bot", url: link }]] } }).catch((e) => console.error("telegram offer", e.message));
   }
