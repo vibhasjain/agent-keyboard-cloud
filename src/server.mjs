@@ -16,7 +16,7 @@ import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
-import { findTag, getRepo, gh, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
+import { addTag, findTag, getRepo, gh, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
 import { TOKEN_URL, WORKFLOW, addPagesDomain, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
 import { provision, slug, spriteName } from "./provision.mjs";
 import { DAILY, FREE, MIN, TOPUPS, checkout, forward, stripeEvent } from "./billing.mjs";
@@ -448,9 +448,9 @@ async function runSite(flow) {
     { assertion: flow.assertion, email: flow.email, repo: flow.repo, domain: flow.domain, name: flow.name, siteId: flow.siteId, ref: REF, githubToken: user.token, supabase, ...(ours ? { claudeEnv: oursEnv(token) } : { connector: conn }) },
     (d) => setFlow(flow, { detail: d }),
   );
-  // A brought site's own agent adds the tag once it's hosted (askForTag, below). One with an older bar keeps it until
-  // its notes are brought over or skipped (swapBar).
-  const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await findTag(user.token, r.repo, r.tag).catch(() => ({ path: null, previous: null }));
+  // A brought site whose one page is an index.html gets the tag committed there; any other, its own agent adds it once
+  // it's hosted (askForTag, below). One with an older bar keeps it until its notes are brought over or skipped (swapBar).
+  const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await addTag(user.token, r.repo, r.tag, undefined, true).catch(() => ({ path: null, previous: null }));
   await insts.put(r.sprite, { id: r.sprite, tagPath, previous, email: flow.email, login: flow.login, siteId: r.siteId, repo: r.repo, domain: r.domain, url: r.url, connection: r.connection, starter: r.starter, tag: r.tag, feedback: r.feedback, via: flow.via, ready: false, ref: REF, version, ...(ours ? { aiKey: sha(token) } : {}), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), assertion: seal(flow.assertion) });
   notify(flow.email);
   // Every site is hosted on Cloudflare Pages (connected before the flow starts).
@@ -856,11 +856,25 @@ async function sandboxHandoff(req, res) {
   return token ? send(res, 200, { token_hash: token }) : send(res, 502, { error: "couldn't mint a handoff token" });
 }
 // ---- spec 19: bring an older bar's notes, memory, settings and skills over ----
-/** Swap the older bar for this one, once its notes came over or the user started fresh: the site's agent does it.
- *  Returns whether it was asked (if not, the dashboard offers "Add the tag for me"). */
+/** Swap the older bar for this one, once its notes came over or the user started fresh. */
 async function swapBar(id) {
   const inst = (await find(id));
-  return !!inst && !inst.tagPath && !inst.starter && askForTag(inst);
+  return inst && !inst.tagPath && !inst.starter ? placeTag(inst) : {};
+}
+/** Commit the tag (swapping an older bar, or into a lone index.html); otherwise the site's agent adds it.
+ *  Returns { path } once committed, { asked } when the agent is on it, or {} (the dashboard then offers "Add the tag for me"). */
+async function placeTag(inst) {
+  try {
+    await fresh(inst.login);
+    const gu = await ghUser(inst.login);
+    if (!gu) throw new Error("GitHub sign-in expired");
+    const { path, previous } = await addTag(gu.token, inst.repo, inst.tag);
+    await patch(inst.id, { tagPath: path, previous: inst.previous ?? previous });
+    return { path };
+  } catch (e) {
+    if (e.code !== 422) console.error("place tag", inst.id, e.message);
+    return (await askForTag(inst)) ? { asked: true } : {};
+  }
 }
 /** The site's own agent puts the bar's tag on the site: it inspects the repo, picks the right file for its framework,
  *  swaps out an older bar, checks the build and pushes. We watch the repo for the tag (watchTag). Returns whether it was asked. */
@@ -914,7 +928,7 @@ async function runImport(inst, auth) {
     if (code !== 200) throw new Error(r.error ?? `import answered ${code}`);
     r.applied = await applyMoved(api, inst.id, r).catch((e) => (console.error("import apply", inst.id, e.message), null));
     const swapped = await swapBar(inst.id);
-    const report = importReport(r, inst.previous.origin) + (swapped ? " Your site's agent is switching the bar on your site over to this one now; your host redeploys a minute or two after it pushes." : "");
+    const report = importReport(r, inst.previous.origin) + (swapped.path ? " The bar on your site now points here; your host redeploys in a minute." : swapped.asked ? " Your site's agent is switching the bar on your site over to this one now; your host redeploys a minute or two after it pushes." : "");
     await patch(inst.id, { migrate: { state: "done", result: r, report, at: new Date().toISOString() } });
     return { ...r, report };
   } catch (e) {
@@ -1550,7 +1564,7 @@ async function dispatch(req, res, u, s, b) {
       }
       if (m[2] === "import-skip") {
         await patch(inst.id, { migrate: { state: "skipped" } });
-        return send(res, 200, { ok: true, asked: await swapBar(inst.id) });
+        return send(res, 200, { ok: true, ...(await swapBar(inst.id)) });
       }
       if (m[2] === "import") { // the notes-only fallback page, with the user's session on the old instance
         if (!inst.previous || typeof b?.bearer !== "string") return send(res, 400, { error: "Nothing to bring over" });
@@ -1608,8 +1622,8 @@ async function dispatch(req, res, u, s, b) {
       }
       if (m[2] === "tag") {
         if (inst.starter) return send(res, 400, { error: "Starter sites already have the bar" });
-        if (!(await askForTag(inst))) return send(res, 502, { error: "Couldn't reach your site's agent. Try again in a minute, or add the tag yourself." });
-        return send(res, 200, { ok: true });
+        const r = await placeTag(inst);
+        return r.path || r.asked ? send(res, 200, { ok: true, ...r }) : send(res, 502, { error: "Couldn't reach your site's agent. Try again in a minute, or add the tag yourself." });
       }
       if (m[2] === "domain" || m[2] === "domain-remove") {
         const c = (await cfs.get(s.email));
