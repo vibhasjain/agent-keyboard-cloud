@@ -78,7 +78,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       await api.setPolicy(conn, inst.id); // only this Sprite
       const secret = randomBytes(24).toString("hex");
       if (!(await as(token, "setWebhook", { url: `${inst.url}/telegram/managed`, secret_token: secret, allowed_updates: ["message", "callback_query"] })).ok) throw new Error("setWebhook failed");
-      const code = await toSite(inst, "telegram/bot", { email, api: `https://api.sprites.dev/v1/gateway/custom_api/${conn}`, bot: b.username, owner, secret }).catch(() => 502);
+      const code = await toSite(inst, "telegram/bot", { email, api: await api.gateway(conn), bot: b.username, owner, secret }).catch(() => 502);
       if (code !== 200) throw Object.assign(new Error(`the site answered ${code}`), { code });
     } catch (e) {
       await api.removeConnection(conn).catch(() => {});

@@ -173,7 +173,7 @@ whenDead(async (a) => {
 const PROXY = `${env.FLY_APP_NAME ? `https://${env.FLY_APP_NAME}.fly.dev` : BASE}/cloud/anthropic`;
 const aiToken = () => `sk-ant-ak-${randomBytes(24).toString("hex")}`;
 const oursEnv = (token) => ({ ANTHROPIC_BASE_URL: PROXY, CLAUDE_CODE_OAUTH_TOKEN: token, ANTHROPIC_MODEL: "sonnet" });
-const byocEnv = (conn) => ({ ANTHROPIC_BASE_URL: `https://api.sprites.dev/v1/gateway/custom_api/${conn}`, CLAUDE_CODE_OAUTH_TOKEN: "placeholder" });
+const byocEnv = async (api, conn) => ({ ANTHROPIC_BASE_URL: await api.gateway(conn), CLAUDE_CODE_OAUTH_TOKEN: "placeholder" });
 // Rewrite a Sprite's Claude lines in ~/ak.env and restart its bar.
 const setClaudeEnv = (api, id, vars) => api.exec(id, [
   `grep -v -E '^(ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_MODEL)=' ~/ak.env > ~/ak.env.new`,
@@ -385,7 +385,7 @@ async function claudeSwitch(email, code) {
       try {
         const sapi = sprites(await mint(open(i.assertion)));
         if (!(await sapi.connections()).some((c) => c.id === conn)) throw new Error("on another Fly account");
-        await setClaudeEnv(sapi, i.id, byocEnv(conn));
+        await setClaudeEnv(sapi, i.id, await byocEnv(sapi, conn));
         await patch(i.id, { connection: conn, aiKey: undefined });
       } catch (e) {
         console.error("claude switch", i.id, e.message);
@@ -979,7 +979,7 @@ async function siteMcp(inst, talk, manage) {
     mcp = { connection: conn.id, talk: !!talk, manage: !!manage };
   }
   await patch(inst.id, { mcp });
-  const cfg = JSON.stringify({ mcpServers: { "agent-keyboard": { type: "http", url: `https://api.sprites.dev/v1/gateway/custom_api/${mcp?.connection}/mcp` } } });
+  const cfg = JSON.stringify({ mcpServers: { "agent-keyboard": { type: "http", url: `${mcp && (await api.gateway(mcp.connection))}/mcp` } } });
   const note = `${MCP_NOTE} You have the agent-keyboard MCP tools when the site's owner sends a message (not for teammates): use them ${[talk && "to read the owner's other Agent Keyboard sites' conversations and to ask those sites' agents for changes (send_message)", manage && "to manage the owner's sites, this one included (restart, update, delete, domains, teammates; confirm destructive steps first)"].filter(Boolean).join(", and ")}. Use only these injected tools: never add another MCP server, run an OAuth flow, or send anyone an Agent Keyboard sign-in link.`;
   await api.exec(inst.id, [
     `mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md && sed -i '/${MCP_NOTE}/d' ~/.claude/CLAUDE.md`,

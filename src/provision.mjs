@@ -126,7 +126,7 @@ export async function provision(opts, progress = () => {}) {
     AK_INTERNAL_SECRET: randomBytes(24).toString("hex"),
     AK_FEEDBACK_KEY: feedbackKey, // spec 23: lets its agent send us bug reports (we store only the hash)
     ...(opts.claudeEnv ?? {
-      ANTHROPIC_BASE_URL: `https://api.sprites.dev/v1/gateway/custom_api/${conn.id}`,
+      ANTHROPIC_BASE_URL: await api.gateway(conn.id),
       CLAUDE_CODE_OAUTH_TOKEN: "placeholder", // the connector swaps in the real token
     }),
     // A blank repo is hosted on the Sprite for now; let the bar work once its own domain points here.

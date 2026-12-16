@@ -87,6 +87,13 @@ export function sprites({ sprites_api, sprites_token }) {
     createConnection: (body) => call("POST", "/oauth/connections/custom_api", body).then((d) => d.connection ?? d.data ?? d),
     connections: () => call("GET", "/oauth/connections").then((d) => d.connections ?? d.data ?? d),
     removeConnection: (id) => call("DELETE", `/oauth/connections/${id}`),
+    /** Where this account's Sprites reach connection `id`: Sprites 2 accounts (new ones) only via http://sprite.internal,
+     *  older ones only via https://api.sprites.dev. The connection's usage snippet says which. */
+    async gateway(id) {
+      const c = await call("GET", `/oauth/connections/${id}`);
+      const s2 = /http:\/\/sprite\.internal\//.test((c.connection ?? c).usage_snippet ?? "");
+      return `${s2 ? "http://sprite.internal" : "https://api.sprites.dev"}/v1/gateway/custom_api/${id}`;
+    },
     setPolicy: (id, namePrefix) => call("PUT", `/oauth/connections/${id}`, { access_policy: { name_prefix: namePrefix } }),
     /** Start `bash -c script` as a detachable session and disconnect once it exists; it keeps running on the
      *  Sprite (and, while it prints, keeps the Sprite awake) up to maxRun after we leave. */
