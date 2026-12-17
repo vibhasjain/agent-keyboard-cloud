@@ -49,20 +49,26 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   async function handover(inst, email, owner, b, token) {
     if (!inst.url) throw new Error("no Sprite URL");
     const api = await spritesOf(inst), key = `tgbot:${inst.id}:${email}`;
-    const conn = (await api.createConnection({ name: `ak-tg-${inst.id}-${randomBytes(3).toString("hex")}`, base_api_url: TG + token, access_token: "unused", auth_method: "header", auth_header_prefix: "Bearer" })).id;
+    // Two connectors, both only for this Sprite: the Bot API, and its file downloads (they live under /file/bot<token>/).
+    const make = (base) => api.createConnection({ name: `ak-tg-${inst.id}-${randomBytes(3).toString("hex")}`, base_api_url: base, access_token: "unused", auth_method: "header", auth_header_prefix: "Bearer" }).then((c) => c.id);
+    const conn = await make(TG + token);
+    let files;
     try {
+      files = await make("https://api.telegram.org/file/bot" + token);
       await api.setPolicy(conn, inst.id); // only this Sprite
+      await api.setPolicy(files, inst.id);
       const secret = randomBytes(24).toString("hex");
       if (!(await as(token, "setWebhook", { url: `${inst.url}/telegram/managed`, secret_token: secret, allowed_updates: ["message", "callback_query"] })).ok) throw new Error("setWebhook failed");
-      const code = await toSite(inst, "telegram/bot", { email, api: await api.gateway(conn), bot: b.username, owner, secret }).catch(() => 502);
+      const code = await toSite(inst, "telegram/bot", { email, api: await api.gateway(conn), files: await api.gateway(files), bot: b.username, owner, secret }).catch(() => 502);
       if (code !== 200) throw Object.assign(new Error(`the site answered ${code}`), { code });
     } catch (e) {
       await api.removeConnection(conn).catch(() => {});
+      if (files) await api.removeConnection(files).catch(() => {});
       throw e;
     }
     const old = await tg.get(key);
-    if (old?.conn && old.conn !== conn) await api.removeConnection(old.conn).catch(() => {});
-    await tg.put(key, { bot: b.id, username: b.username, owner, conn });
+    for (const c of [old?.conn, old?.files]) if (c && c !== conn && c !== files) await api.removeConnection(c).catch(() => {});
+    await tg.put(key, { bot: b.id, username: b.username, owner, conn, files });
     return b.username;
   }
   const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${dom(inst)} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
@@ -129,10 +135,10 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       await tg.put(`code:${code}`, { email, inst: inst.id, exp: Date.now() + 10 * 60e3 });
       return send(res, 200, { url: `https://t.me/${await botName()}?start=${code}` }), true;
     }
-    if (p === "/cloud/telegram/unbot") { // spec 42: the Sprite already dropped the webhook; the connector goes, the bot's id stays
+    if (p === "/cloud/telegram/unbot") { // spec 42: the Sprite already dropped the webhook; the connectors go, the bot's id stays
       const key = `tgbot:${inst.id}:${email}`, rec = await tg.get(key);
-      if (rec?.conn) await (await spritesOf(inst)).removeConnection(rec.conn).catch((e) => (e.status === 404 ? null : console.error("telegram unbot", e.message)));
-      if (rec) await tg.put(key, { ...rec, conn: null });
+      for (const c of [rec?.conn, rec?.files]) if (c) await (await spritesOf(inst)).removeConnection(c).catch((e) => (e.status === 404 ? null : console.error("telegram unbot", e.message)));
+      if (rec) await tg.put(key, { ...rec, conn: null, files: null });
       return send(res, 200, { ok: true }), true;
     }
     return send(res, 404, { error: "not found" }), true;
