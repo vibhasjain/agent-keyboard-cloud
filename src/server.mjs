@@ -1659,6 +1659,7 @@ async function dispatch(req, res, u, s, b) {
       if (!want.length || k.length !== want.length || !timingSafeEqual(k, want)) return send(res, 401, "unauthorized", "text/plain");
       latestCache.at = 0;
       (updating ?? Promise.resolve()).then(tick); // after any pass already running (it may have used the old version)
+      setTimeout(() => { latestCache.at = 0; tick(); }, 120e3).unref(); // GitHub's releases/latest can lag the publish by a minute (v0.7.0 reached no site); a site already noted is skipped
       return send(res, 202, "updating", "text/plain");
     }
     // A teammate leaves a site shared with them (spec 40 M3): off the bar, off the team. They stay on the repo on GitHub.
