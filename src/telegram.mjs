@@ -6,6 +6,7 @@
 // straight at the Sprite, and the Sprite gets the connector's gateway URL (POST /sites/:id/telegram/bot). From then on
 // we're out of that member's messages. Sprites never see the master bot's token.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 /** The host members know a site by: its custom domain, else the domain it was set up with (maybe the Sprite address). */
 const dom = (inst) => inst.customDomain?.host ?? inst.domain;
@@ -45,6 +46,16 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   const TG = "https://api.telegram.org/bot";
   /** A call as a member's bot, with its token (only while handing it over). */
   const as = (token, method, body = {}) => fetch(TG + token + "/" + method, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15e3) }).then((r) => r.json()).catch(() => ({}));
+  const AVATAR = readFile(new URL("../public/telegram-avatar.jpg", import.meta.url)).catch(() => null);
+  /** Our logo as a member's bot's photo, unless it has one already (best effort: a bot without it still works). */
+  async function avatar(token, id) {
+    const jpg = await AVATAR;
+    if (!jpg || (await bot("getUserProfilePhotos", { user_id: id, limit: 1 }).catch(() => null))?.total_count !== 0) return;
+    const form = new FormData();
+    form.append("photo", JSON.stringify({ type: "static", photo: "attach://p" }));
+    form.append("p", new Blob([jpg], { type: "image/jpeg" }), "p.jpg");
+    await fetch(TG + token + "/setMyProfilePhoto", { method: "POST", body: form, signal: AbortSignal.timeout(15e3) }).catch(() => {});
+  }
   /** Hand `token` (bot `b`: { id, username }) to `inst` for `email`: connector, webhook, the Sprite. The bot's @username, or throws. */
   async function handover(inst, email, owner, b, token) {
     if (!inst.url) throw new Error("no Sprite URL");
@@ -69,6 +80,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     const old = await tg.get(key);
     for (const c of [old?.conn, old?.files]) if (c && c !== conn && c !== files) await api.removeConnection(c).catch(() => {});
     await tg.put(key, { bot: b.id, username: b.username, owner, conn, files });
+    await avatar(token, b.id);
     return b.username;
   }
   const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${dom(inst)} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
