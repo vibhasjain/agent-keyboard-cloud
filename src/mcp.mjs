@@ -299,7 +299,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return out.body;
     }
     const text = (o) => ({ content: [{ type: "text", text: typeof o === "string" ? o : JSON.stringify(o, null, 1) }] });
-    const site = z.string().regex(/^[\w-]+$/).describe("The site's Sprite id, e.g. ak-my-site (from list_sites)");
+    const site = z.string().regex(/^[\w-]+$/).describe("The site's Sprite id, e.g. ak-my-site (from list_sites). For send_message, get_reply, read_conversation and list_sandboxes, also halo: agentkeyboard.com's own agent, for its members.");
     const sandbox = z.string().regex(/^[a-z0-9-]+$/).optional().describe("A sandbox's name (from list_sandboxes) to talk to its agent instead of the live site's.");
     const sid = (inst, sb) => (sb ? `${inst.siteId}--sb-${sb}` : inst.siteId);
     const open = (id) => `${BASE}/cloud/open/${id}`;
@@ -441,7 +441,11 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       await call("POST", `/cloud/instances/${id}/uninvite`, { github, fromRepo: from_repo === true });
       return text(`Removed @${github.replace(/^@/, "")} from the bar.${from_repo ? " They're off the repo on GitHub too." : " They're still on the repo on GitHub."}`);
     });
-    const mine = async (id) => { const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`)); };
+    // halo (agentkeyboard.com's own server, not a Sprite) shares our Supabase, so the user's own session reaches it; its server lets in only its members.
+    const mine = async (id) => {
+      if (id === "halo" && !agent) return { id, siteId: id, url: "https://agent-keyboard.fly.dev", email: s.email };
+      const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`));
+    };
     server.registerTool("list_sandboxes", {
       description: "A site's open sandboxes (private copies with their own preview URL and agent): name, preview URL, who made it, last activity. Pass the name as `sandbox` to send_message or read_conversation (get_reply needs only the job id).",
       inputSchema: { site }, annotations: { readOnlyHint: true },
