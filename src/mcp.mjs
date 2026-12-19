@@ -74,7 +74,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     telegramConnect: `${BASE}/cloud/anymcp/telegram`,
     browser: true, // users may turn on a headless Browser for their chat agent (off until they pick a rule)
     tools: { allow: [{ custom: true }] }, // anymcp's Tools & skills view: users may connect any MCP URL or SKILL.md to their chat agent (sign-ins stay on their Sprite)
-    instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
+    instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site. send_message and the other changing tools need the user's Yes: when one is blocked, it is still there, so show what it will do and ask with an options card (e.g. \"Yes, send it (send_message)\") instead of saying you can't.",
   };
   // A tool call must answer well inside the proxies in front of /mcp (Netlify, the Sprites gateway): past them the caller
   // gets an empty error even though the message went through. Longer waits continue in get_reply.
