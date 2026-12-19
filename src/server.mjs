@@ -1348,6 +1348,12 @@ const routes = {
     await setAnymcp(s.email, (list) => [...list.filter((x) => x.sprite !== r.sprite), { ...r, at: new Date().toISOString() }]); // a new code for the same agent replaces its Claude
     send(res, 200, { sprite: r.sprite, app: r.app });
   },
+  // anymcp's `telegramConnect`: the bar's "Connect Telegram" opens this; one tap on to our master bot's /start.
+  "GET /cloud/anymcp/telegram": async (q, req, res, s) => {
+    if (!s) return redirect(res, `/signin?next=${encodeURIComponent("/cloud/anymcp/telegram")}`);
+    if (!telegramRoute.anymcpLink) return send(res, 503, { error: "Telegram isn't set up on Agent Keyboard yet" });
+    redirect(res, await telegramRoute.anymcpLink(s.email, s.login));
+  },
   // The dashboard's list. A Sprite deleted from anymcp's side (or on Fly) drops off here, and its token stops working.
   "GET /cloud/anymcp": async (q, req, res, s) => {
     if (!s) return send(res, 401, { error: "Sign in" });
@@ -1843,7 +1849,7 @@ async function dispatch(req, res, u, s, b) {
 
 await importFiles({ db, DATA, open, tables: { insts, users, cfs, resends, accts, feedbacks } });
 const mcpServer = await mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase });
-const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf: async (inst) => sprites(await mint(open(inst.assertion))) }); // specs 41, 42
+const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, anymcpBot: mcpServer.anymcpBot, spritesOf: async (inst) => sprites(await mint(open(inst.assertion))) }); // specs 41, 42
 every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), ...mcpServer.tables].map((t) => t.purge())));
 createServer(async (req, res) => {
   const u = new URL(req.url, BASE);

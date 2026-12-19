@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 
 /** The host members know a site by: its custom domain, else the domain it was set up with (maybe the Sprite address). */
 const dom = (inst) => inst.customDomain?.host ?? inst.domain;
-export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf }) {
+export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, spritesOf, anymcpBot }) {
   const TOKEN = env.TELEGRAM_BOT_TOKEN ?? "";
   // code:<c> → { email, inst } (10 min) · pending:<telegram user> → { email, inst } (10 min, between /start and managed_bot)
   // tgbot:<inst>:<email> → { bot, username, owner, conn } (kept through a Disconnect, without conn)
@@ -84,8 +84,37 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     return b.username;
   }
   const failed = (e, inst) => (console.error("telegram handover", inst?.id, e.message), e.code === 404 ? `${dom(inst)} needs an update first. Update it from the dashboard, then tap Connect Telegram again.` : "Couldn't set up your bot. Tap Connect Telegram in the bar to try again.");
+  // ─── anymcp's chat agent (its `telegram: true`): the same managed bots, handed to anymcp instead of a Sprite ───
+  /** anymcp puts `token` behind the user's own chat agent; we keep only the bot's id. The @username, or throws. */
+  async function handAnymcp(c, owner, b, token) {
+    const r = await anymcpBot(c.login, token, owner);
+    if (!r?.connected) throw new Error(r?.error ?? `anymcp answered ${r?.status ?? "?"}`);
+    await tg.put(`tgbot:anymcp:${c.email}`, { bot: b.id, username: r.bot ?? b.username, owner });
+    await avatar(token, b.id);
+    return r.bot ?? b.username;
+  }
+  const anymcpFailed = (e) => (console.error("telegram anymcp", e.message), "Couldn't connect your bot. Turn on the chat agent in the Agent Keyboard bar, then tap Connect Telegram in its menu again.");
+  async function startAnymcp(c, chat, say) {
+    const prior = await tg.get(`tgbot:anymcp:${c.email}`);
+    if (prior?.owner === chat) {
+      const token = await bot("replaceManagedBotToken", { user_id: prior.bot }).catch(() => null); // null: they deleted it
+      if (token) return handAnymcp(c, chat, { id: prior.bot, username: prior.username }, token).then((n) => say(`Reconnected: @${n}`), (e) => say(anymcpFailed(e)));
+    }
+    await tg.put(`pending:${chat}`, { ...c, exp: Date.now() + 10 * 60e3 });
+    const link = `https://t.me/newbot/${await botName()}/agentkeyboard_${Math.random().toString(36).slice(2, 6)}_bot?name=${encodeURIComponent("Agent Keyboard agent")}`;
+    return bot("sendMessage", { chat_id: chat, text: "Tap the button below to create your own bot. Your Agent Keyboard chat agent will answer you there.",
+      reply_markup: { inline_keyboard: [[{ text: "Create my bot", url: link }]] } }).catch((e) => console.error("telegram offer", e.message));
+  }
+  /** GET /cloud/anymcp/telegram (anymcp's `telegramConnect`): a /start code for the signed-in user, as a t.me link. */
+  async function anymcpLink(email, login) {
+    const code = randomBytes(12).toString("base64url");
+    await tg.put(`code:${code}`, { email, login, anymcp: true, exp: Date.now() + 10 * 60e3 });
+    return `https://t.me/${await botName()}?start=${code}`;
+  }
+
   /** /start with a managed code: reuse their bot for that site, else offer to create one. */
   async function startManaged(c, chat, say) {
+    if (c.anymcp) return startAnymcp(c, chat, say);
     const inst = await find(c.inst);
     if (!inst) return say("That site isn't on Agent Keyboard anymore.");
     const prior = await tg.get(`tgbot:${inst.id}:${c.email}`);
@@ -104,6 +133,11 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
     const owner = mb.user?.id, p = Number.isSafeInteger(owner) && mb.bot?.id ? await tg.take(`pending:${owner}`) : undefined;
     if (!p) return;
     const say = (text) => bot("sendMessage", { chat_id: owner, text, reply_markup: { remove_keyboard: true } }).catch(() => {});
+    if (p.anymcp) {
+      const token = await bot("getManagedBotToken", { user_id: mb.bot.id }).catch(() => null);
+      if (!token) return say(anymcpFailed(new Error("no token")));
+      return handAnymcp(p, owner, mb.bot, token).then((n) => say(`Open @${n} and tap Start. That's your Agent Keyboard chat agent: message it there like in the bar.`), (e) => say(anymcpFailed(e)));
+    }
     const inst = await find(p.inst);
     if (!inst) return say("That site isn't on Agent Keyboard anymore.");
     const token = await bot("getManagedBotToken", { user_id: mb.bot.id }).catch(() => null);
@@ -125,7 +159,7 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
   }
 
   /** Handles POST /cloud/telegram/*; false for anything else. */
-  return async function route(req, res, u) {
+  return Object.assign(async function route(req, res, u) {
     const p = u.pathname;
     if (req.method !== "POST" || !p.startsWith("/cloud/telegram/")) return false;
     if (p === "/cloud/telegram/webhook") {
@@ -154,5 +188,5 @@ export function telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toS
       return send(res, 200, { ok: true }), true;
     }
     return send(res, 404, { error: "not found" }), true;
-  };
+  }, { anymcpLink: TOKEN ? anymcpLink : null });
 }

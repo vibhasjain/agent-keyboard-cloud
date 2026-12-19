@@ -66,10 +66,13 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
-    maxBudgetUsd: 1,
+    budgets: { chat: 1 },
     setup: { name: "Agent Keyboard", url: `${BASE}/anymcp` }, // anymcp's bar offers "Use my Agent Keyboard setup" (spec 31) only on apps whose file has this
     pushJwksUrl: `${BASE}/.well-known/anymcp-push-jwks.json`,
     pushReplies: true, // kind "reply" pushes (a report's reply, a setup's result) reach the user with push off, outside the news caps
+    telegram: true, // each user's own Telegram bot (a managed bot from our master bot, telegram.mjs) talks to their chat agent
+    telegramConnect: `${BASE}/cloud/anymcp/telegram`,
+    browser: true, // users may turn on a headless Browser for their chat agent (off until they pick a rule)
     tools: { allow: [{ custom: true }] }, // anymcp's Tools & skills view: users may connect any MCP URL or SKILL.md to their chat agent (sign-ins stay on their Sprite)
     instructions: "Manage the user's Agent Keyboard sites. To change a site itself (its code or content), use send_message: it asks that site's own agent, which edits and ships the site.",
   };
@@ -212,6 +215,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return fetch(`https://anymcp.chat/api/notify?tenant=${new URL(BASE).host}`, {
         method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, id, text: text.slice(0, 2000), ...(kind && { kind }), exp: now() + 600 })}` }, signal: AbortSignal.timeout(300e3),
       }).then((r) => r.json().catch(() => ({ status: r.status }))).then((r) => (console.log("push", login, id, JSON.stringify(r)), r), (e) => console.error("push", login, id, e.message));
+    },
+    // Hand a managed bot's token to the user's chat agent (anymcp's `telegram`); {token: null} disconnects. → {connected, bot}
+    anymcpBot(login, token, owner) {
+      return fetch(`https://anymcp.chat/api/telegram?tenant=${new URL(BASE).host}`, {
+        method: "POST", headers: { Authorization: `Bearer ${signed(pkid, pPriv, { iss: BASE, aud: "https://anymcp.chat", sub: login, token, owner, exp: now() + 600 })}` }, signal: AbortSignal.timeout(30e3),
+      }).then((r) => r.json().catch(() => ({ status: r.status })));
     },
     // Everyone with the anymcp chat on: the GitHub logins behind its tokens (spec 32), once each.
     async chatUsers() {
