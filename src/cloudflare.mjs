@@ -3,7 +3,7 @@
 
 const API = "https://api.cloudflare.com/client/v4";
 
-/** The pre-filled "Create token" form: Pages edit, DNS edit, Zone read, account read. */
+/** The pre-filled "Create token" form: Pages edit, DNS edit, Zone read, account read, Registrar Domains admin (buying domains). */
 export const TOKEN_URL =
   "https://dash.cloudflare.com/profile/api-tokens?accountId=*&zoneId=all&name=Agent%20Keyboard&permissionGroupKeys=" +
   encodeURIComponent(JSON.stringify([
@@ -11,6 +11,7 @@ export const TOKEN_URL =
     { key: "dns", type: "edit" },
     { key: "zone", type: "read" },
     { key: "account_settings", type: "read" },
+    { key: "registrar_domains", type: "admin" }, // Registrar has only Read and Admin levels
   ]));
 
 async function cf(token, method, path, body) {
@@ -169,3 +170,12 @@ export async function addRecords(token, zoneId, records) {
     await cf(token, "POST", `/zones/${zoneId}/dns_records`, { ...r, proxied: false, ttl: 1 });
   }
 }
+
+// ---- buying a domain (Registrar API, beta since 2026-04): charged to the account's default card, non-refundable ----
+/** Where the user buys a domain by hand (a TLD the API doesn't sell, or the one-time card / contact / agreement setup). */
+export const REGISTER_URL = "https://dash.cloudflare.com/?to=/:account/domains/register";
+/** Real-time availability and price for up to 20 names: [{ name, registrable, reason?, pricing?: { currency, registration_cost, renewal_cost } }]. */
+export const checkDomains = async (token, a, names) => (await cf(token, "POST", `/accounts/${a}/registrar/domain-check`, { domains: names })).domains ?? [];
+/** Register `name` (Cloudflare answers within ~10 s, else in_progress). Returns its state: succeeded, in_progress, action_required, blocked or failed. */
+export const registerDomain = async (token, a, name) => (await cf(token, "POST", `/accounts/${a}/registrar/registrations`, { domain_name: name })).state;
+export const registrationState = async (token, a, name) => (await cf(token, "GET", `/accounts/${a}/registrar/registrations/${name}/registration-status`)).state;

@@ -11,9 +11,9 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 // A site agent (spec #16) gets the relay tools; the manage tools only when allowed; never the setup tools.
-const SITE_TOOLS = ["whoami", "list_sites", "domain_status"]; // with either switch
+const SITE_TOOLS = ["whoami", "list_sites", "domain_status", "check_domain"]; // with either switch
 const TALK_TOOLS = ["read_conversation", "send_message", "get_reply", "list_sandboxes"];
-const MANAGE_TOOLS = ["site_action", "add_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
+const MANAGE_TOOLS = ["site_action", "add_domain", "buy_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
 const ACCESS_TTL = 3600e3, REFRESH_TTL = 90 * 864e5, CODE_TTL = 5 * 60e3;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const sha = (s) => createHash("sha256").update(s).digest("base64url");
@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
+    confirm: ["site_action", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "buy_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
@@ -324,7 +324,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     }
     function domainText(i) {
       const d = i.customDomain;
-      if (!d) return `No custom domain. Add one with add_domain.`;
+      if (!d) return `No custom domain. Add one they own with add_domain, or find one to buy with check_domain (then buy_domain).`;
       if (d.error) return `${d.host}: ${d.error}`;
       if (d.status === "active") return `${d.host} is live ✓`;
       if (d.zone?.status === "active") return `${d.host}: DNS points at Pages; Cloudflare is issuing the certificate (a few minutes).`;
@@ -423,6 +423,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("add_domain", { description: "Serve a site (hosted on Cloudflare Pages) at the user's own domain. Returns what's left to do, if anything.", inputSchema: { site, host: z.string().describe("e.g. www.example.com") } }, async ({ site: id, host }) => {
       await call("POST", `/cloud/instances/${id}/domain`, { host });
       return text(domainText(await find(id)));
+    });
+    server.registerTool("check_domain", { description: "Whether domains can be bought in the user's Cloudflare account (Cloudflare Registrar), with Cloudflare's live price and renewal price. Check up to 20 at once, e.g. a few TLDs for a name.", inputSchema: { site, domains: z.array(z.string()).min(1).max(20).describe("e.g. [\"crit.studio\", \"critstudio.com\"]") }, annotations: { readOnlyHint: true } }, async ({ site: id, domains }) =>
+      text((await call("POST", `/cloud/instances/${id}/domain-check`, { domains })).domains));
+    server.registerTool("buy_domain", { description: "Buy a domain in the user's Cloudflare account and serve the site at it. It charges the card on their Cloudflare account and can't be refunded: first call check_domain, tell the user the exact price and renewal price, and only call this after they agree to that price. Pass the price exactly as check_domain gave it; if it changed, nothing is bought. Attaching the domain then takes a minute or two (domain_status).", inputSchema: { site, domain: z.string().describe("e.g. crit.studio"), price: z.string().describe("The price from check_domain, exactly, e.g. \"25.00 USD\"") } }, async ({ site: id, domain, price }) => {
+      const r = await call("POST", `/cloud/instances/${id}/domain-buy`, { domain, price });
+      return text(`${r.state === "succeeded" ? `Bought ${r.domain} for ${r.price}.` : `Cloudflare is registering ${r.domain} (${r.price}).`} Attaching it to ${id} now; domain_status shows when it's live (usually a few minutes).`);
     });
     server.registerTool("domain_status", { description: "Check a site's custom domain and what's left to do.", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => text(domainText(await find(id))));
     server.registerTool("remove_domain", { description: "Remove a site's custom domain from Cloudflare Pages (its DNS record stays).", inputSchema: { site }, annotations: { destructiveHint: true } }, async ({ site: id }) => {

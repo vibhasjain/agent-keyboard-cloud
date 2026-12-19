@@ -17,7 +17,7 @@ import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
 import { addTag, findTag, getRepo, gh, putSecret, putVariable, removeDeploySetup, writeFile } from "./github.mjs";
-import { TOKEN_URL, WORKFLOW, addPagesDomain, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, MANAGED, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
+import { TOKEN_URL, REGISTER_URL, WORKFLOW, addPagesDomain, checkDomains, registerDomain, registrationState, addRecords, cnameOf, deleteProject, ensureProject, findZone, isApex, pagesDomain, pagesMemory, CF_MEMORY, MANAGED, pointDns, removePagesDomain, verify, accountLabel } from "./cloudflare.mjs";
 import { provision, slug, spriteName } from "./provision.mjs";
 import { DAILY, FREE, MIN, TOPUPS, checkout, forward, stripeEvent } from "./billing.mjs";
 import { checkKey, deleteKey, ensureDomain, fqdn, getDomain, sendingKey, verifyDomain } from "./resend.mjs";
@@ -649,6 +649,34 @@ async function checkDomain(id, c) {
   if (next.status === "active" && d.status !== "active" && cur.mailWanted && !cur.mail && (await resendKey(cur.email))) {
     await patch(id, { mailWanted: false, mail: { status: "setting up", detail: "starting", started: Date.now() } });
     setupEmail(id);
+  }
+}
+const hostOf = (h) => String(h ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/:].*$/, "").replace(/\.$/, "");
+/** A domain-check row as we show it; prices are strings so the user confirms exactly what Cloudflare quoted. */
+function domainOffer(d) {
+  const p = d.pricing, tld = d.name.split(".").slice(1).join(".");
+  if (d.registrable && p) return { name: d.name, registrable: true, price: `${p.registration_cost} ${p.currency}`, renews: `${p.renewal_cost} ${p.currency}/year` };
+  return { name: d.name, registrable: false, note: d.reason === "domain_unavailable" ? `${d.name} is taken.`
+    : d.reason === "extension_not_supported_via_api" ? `Cloudflare doesn't sell .${tld} through its API yet. Buy it at ${REGISTER_URL}, then add it with add_domain.`
+    : `${d.name} can't be bought here (${d.reason ?? "no price"}). Try ${REGISTER_URL}.` };
+}
+/** A token made before buying was added can't use the Registrar. */
+function registrarError(e) {
+  if (e.status === 401 || e.status === 403) throw Object.assign(new Error(`The Cloudflare token can't buy domains yet. At https://dash.cloudflare.com/profile/api-tokens edit the Agent Keyboard token and add Account → Registrar Domains → Admin, or create a new one (${TOKEN_URL}) and paste it on ${BASE}/dashboard (Use a different token).`), { code: 403 });
+  throw e;
+}
+/** After a purchase: wait for the registration (up to 5 min), then serve the site at the new domain. */
+async function finishBuy(inst, c, host, state) {
+  try {
+    for (let t = 0; state === "in_progress" && t < 60; t++) {
+      await new Promise((ok) => setTimeout(ok, 5000));
+      state = await registrationState(open(c.token), c.accountId, host).catch(() => "in_progress");
+    }
+    if (state !== "succeeded") throw new Error(`its registration is ${String(state).replace(/_/g, " ")} (see ${REGISTER_URL.replace(/register$/, "")})`);
+    await addDomain(inst, c, host);
+  } catch (e) {
+    console.error("buy domain", inst.id, host, e.message);
+    await patch(inst.id, { customDomain: { host, status: "error", error: `Buying ${host}: ${e.message}. Once it's registered, attach it with add_domain.` } });
   }
 }
 /** Attach `host` to the site's Pages project, then point or explain its DNS (dashboard "Add domain", and the domain typed at setup). */
@@ -1673,7 +1701,7 @@ async function dispatch(req, res, u, s, b) {
       await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
       return send(res, 200, { ok: true });
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1755,10 +1783,34 @@ async function dispatch(req, res, u, s, b) {
           await syncDomain(inst.id, c);
           return send(res, 200, { ok: true });
         }
-        const host = String(b?.host ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/:].*$/, "").replace(/\.$/, "");
+        const host = hostOf(b?.host);
         if (!HOST.test(host) || /\.(pages\.dev|sprites\.app|workers\.dev)$/.test(host)) return send(res, 400, { error: "Type a domain like www.example.com" });
         await addDomain(inst, c, host);
         return send(res, 200, { ok: true });
+      }
+      if (m[2] === "domain-check" || m[2] === "domain-buy") {
+        const c = await cfs.get(s.email);
+        if (!c) return send(res, 400, { error: "Connect Cloudflare first" });
+        if (m[2] === "domain-buy" && inst.pages?.state !== "live") return send(res, 400, { error: "Host the site on Cloudflare Pages first" });
+        const names = [].concat(b?.domains ?? b?.domain ?? []).map(hostOf).slice(0, 20);
+        if (!names.length || !names.every((h) => HOST.test(h))) return send(res, 400, { error: "Type domains like example.com" });
+        const token = open(c.token);
+        const found = (await checkDomains(token, c.accountId, names).catch(registrarError)).map(domainOffer);
+        if (m[2] === "domain-check") return send(res, 200, { domains: found });
+        const d = found[0];
+        if (!d?.registrable) return send(res, 400, { error: d?.note ?? `Cloudflare didn't answer for ${names[0]}.` });
+        if (String(b.price ?? "") !== d.price) return send(res, 409, { error: `The price is now ${d.price} (renews at ${d.renews}). Show the user this price and ask again.` });
+        let state;
+        try { state = await registerDomain(token, c.accountId, d.name); } catch (e) {
+          // A 4xx means nothing was bought (no card, contact or agreement yet, or not allowed); otherwise we can't tell.
+          if (e.status === 401 || e.status === 403) registrarError(e);
+          return send(res, e.status >= 400 && e.status < 500 ? 400 : 502, { error: e.status >= 400 && e.status < 500
+            ? `Cloudflare didn't register ${d.name}: ${e.message.replace(/^Cloudflare \S+ \S+: /, "")}. A first purchase needs a card, a registrant contact and the registration agreement set up once in Cloudflare: ${REGISTER_URL} (or buy it there, then add_domain).`
+            : `Cloudflare didn't confirm the purchase of ${d.name} (${e.message}). Check ${REGISTER_URL.replace(/register$/, "")} before trying again.` });
+        }
+        if (!["succeeded", "in_progress"].includes(state)) return send(res, 400, { error: `Cloudflare says the registration of ${d.name} is ${String(state).replace(/_/g, " ")}. Finish it in Cloudflare: ${REGISTER_URL.replace(/register$/, "")}` });
+        finishBuy(inst, c, d.name, state);
+        return send(res, 200, { domain: d.name, state, price: d.price });
       }
       if (m[2] === "email") {
         if (inst.customDomain?.status !== "active" || !(await cfs.get(s.email))) return send(res, 400, { error: "Connect your own domain first" });
