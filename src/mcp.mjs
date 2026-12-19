@@ -358,9 +358,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       const [{ repos }, me] = await Promise.all([call("GET", "/cloud/repos"), call("GET", "/cloud/me")]);
       return text({ repos: repos.map((r) => r.homepage ? `${r.full_name} (${r.homepage})` : r.full_name), missing_a_repo: me.installUrl });
     });
-    server.registerTool("connect_cloudflare", { description: "Check the Cloudflare connection (required: sites are hosted on Cloudflare Pages in the user's own account). If missing, returns the page where the user pastes their token.", annotations: { readOnlyHint: true } }, async () => {
+    server.registerTool("connect_cloudflare", { description: "Check or reconnect the Cloudflare connection (required: sites are hosted on Cloudflare Pages in the user's own account). If missing, returns the page where the user pastes their token.", annotations: { readOnlyHint: true } }, async () => {
       const me = await call("GET", "/cloud/me");
-      if (me.cloudflare) return text(`Cloudflare is connected (${me.cloudflare}).`);
+      if (me.cloudflare) return text(`Cloudflare is connected (${me.cloudflare}). To replace the token (e.g. one made before buying domains was added), in a chat with secret cards ask with \`\`\`secret CLOUDFLARE_API_TOKEN account, hint: ${me.cloudflareTokenUrl} (Create token, then copy it); otherwise the user pastes it on ${BASE}/dashboard (Use a different token).`);
       return text(`Not connected yet. Ask the user to open ${BASE}/start in their browser (signing in with GitHub if asked): it links to Cloudflare's pre-filled token form and has the box to paste the token. They paste it there, never in this chat. In a chat with secret cards, ask with \`\`\`secret CLOUDFLARE_API_TOKEN account instead, hint: ${me.cloudflareTokenUrl} (Create token, then copy it). Then call connect_cloudflare again.`);
     });
     server.registerTool("start_setup", {

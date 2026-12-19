@@ -662,7 +662,7 @@ function domainOffer(d) {
 }
 /** A token made before buying was added can't use the Registrar. */
 function registrarError(e) {
-  if (e.status === 401 || e.status === 403) throw Object.assign(new Error(`The Cloudflare token can't buy domains yet. At https://dash.cloudflare.com/profile/api-tokens edit the Agent Keyboard token and add Account → Registrar Domains → Admin, or create a new one (${TOKEN_URL}) and paste it on ${BASE}/dashboard (Use a different token).`), { code: 403 });
+  if (e.status === 401 || e.status === 403) throw Object.assign(new Error(`The Cloudflare token can't buy domains yet. At https://dash.cloudflare.com/profile/api-tokens edit the Agent Keyboard token and add Account → Registrar Domains → Admin, or create a new one (${TOKEN_URL}) and paste it on ${BASE}/dashboard (Use a different token). In a chat with secret cards, ask for the new one with \`\`\`secret CLOUDFLARE_API_TOKEN account instead (hint: ${TOKEN_URL}), which replaces the old token.`), { code: 403 });
   throw e;
 }
 /** After a purchase: wait for the registration (up to 5 min), then serve the site at the new domain. */
