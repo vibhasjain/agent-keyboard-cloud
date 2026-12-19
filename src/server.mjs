@@ -791,9 +791,11 @@ async function wakeAt(req, res) {
   const server = fromServer(req), inst = !server && (await bySpriteKey(req));
   if (!server && !inst) return send(res, 401, { error: "unknown instance" });
   let raw = "";
-  for await (const c of req) if ((raw += c).length > 1e3) return send(res, 413, { error: "too large" });
+  for await (const c of req) if ((raw += c).length > (server ? 64e3 : 1e3)) return send(res, 413, { error: "too large" });
   let f;
   try { f = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON body required" }); }
+  // halo's members ride its report (one-way: halo decides), so the MCP lists halo to them without asking halo.
+  if (server && Array.isArray(f.members)) await states.put("halo:members", { emails: f.members.filter((e) => typeof e === "string").map((e) => e.toLowerCase()), exp: Date.now() + 30 * 864e5 });
   const at = f?.at === null ? null : Date.parse(f?.at);
   if (at !== null && !Number.isFinite(at)) return send(res, 400, { error: "at must be an ISO time or null" });
   const iso = at === null ? undefined : new Date(at).toISOString();

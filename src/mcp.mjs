@@ -532,8 +532,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       const inst = await mine(id), { removed } = await bar(inst, `/sites/${inst.siteId}/secrets/${name}`, { method: "DELETE" });
       return text(removed ? `Removed ${name} from ${id}.` : `${id} has no key ${name}.`);
     });
-    // halo is listed only to its members: its server answers them only. Checked here, on demand, so other calls never wake it.
-    const haloMember = () => bar(halo(), "/sites/halo/conversation?limit=1").then(() => true, () => false);
+    // halo is listed only to its members, mirrored from its wake reports (server.mjs wakeAt). Its server still checks each call.
+    const haloMember = async () => !!(await db.table("cloud_states").get("halo:members"))?.emails.includes(s.email.toLowerCase());
     server.registerTool("shared_sites", { description: "Sites other people shared with the user (they're a teammate there): the owner's GitHub login, repo, address and a signed-in link. The user can use the bar on them but not manage them.", annotations: { readOnlyHint: true } }, async () =>
       text([...(await call("GET", "/cloud/instances")).shared.map((i) => ({ site: i.id, owner: `@${i.owner}`, repo: i.repo, url: `https://${i.host}`, open_signed_in: open(i.id) })),
         ...(await haloMember() ? [{ site: "halo", owner: "Agent Keyboard", url: "https://agentkeyboard.com", note: "agentkeyboard.com's own agent: send_message, get_reply, read_conversation and list_sandboxes work on it" }] : [])]));
