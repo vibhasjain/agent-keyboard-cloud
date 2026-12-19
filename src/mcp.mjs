@@ -299,7 +299,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return out.body;
     }
     const text = (o) => ({ content: [{ type: "text", text: typeof o === "string" ? o : JSON.stringify(o, null, 1) }] });
-    const site = z.string().regex(/^[\w-]+$/).describe("The site's Sprite id, e.g. ak-my-site (from list_sites). For send_message, get_reply, read_conversation and list_sandboxes, also halo: agentkeyboard.com's own agent, for its members.");
+    const site = z.string().regex(/^[\w-]+$/).describe("The site's Sprite id, e.g. ak-my-site (from list_sites, or a shared_sites entry whose note says it works)");
     const sandbox = z.string().regex(/^[a-z0-9-]+$/).optional().describe("A sandbox's name (from list_sandboxes) to talk to its agent instead of the live site's.");
     const sid = (inst, sb) => (sb ? `${inst.siteId}--sb-${sb}` : inst.siteId);
     const open = (id) => `${BASE}/cloud/open/${id}`;
@@ -340,7 +340,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     const find = async (id) => (await sites()).find((i) => i.id === id) ?? Promise.reject(new Error(`No site ${id}. Call list_sites.`));
 
     const server = new McpServer({ name: "agent-keyboard", version: "1.0.0" }, {
-      instructions: agent ? `These tools reach the user's Agent Keyboard sites. You are the agent of site ${agent.from}. list_sites lists them all.${agent.talk ? " read_conversation shows another site's recent conversation; send_message asks that site's own agent for a change (it edits and ships that site's repo); with a sandbox name (list_sandboxes) they reach that sandbox's agent instead, this site's own sandboxes included." : ""}${agent.manage ? " You may restart, update or delete sites (this one included: restarting or updating it ends your turn), manage their domains and teammates: confirm anything destructive with the user first." : ""}` : `Agent Keyboard puts a prompt bar on a website; a Claude Code session behind it edits the site's repo and ships. These tools set it up and manage it for the signed-in user, the same as ${BASE}/start and ${BASE}/dashboard. To change a site itself, use send_message: it goes to that site's own agent, like typing in its bar (or to one of its sandboxes' agents: list_sandboxes) (get_reply waits for longer edits; read_conversation shows the history). Members of agentkeyboard.com itself can message its own agent the same way: site halo (it isn't in list_sites; shared_sites lists it). Setup order: connect_cloudflare, list_repos, start_setup, then setup_status until done (it says what the user does at each step). Never ask the user to paste a token, password or code into the chat: those go on ${BASE}/start, or in a chat with secret cards, in a card. To give a site a key (Stripe, Supabase, any API), ask with \`\`\`secret NAME <site id>, then send_message the site's agent that the key is saved as $NAME (it reads new keys from its settings.json env). site_keys lists a site's key names.`,
+      instructions: agent ? `These tools reach the user's Agent Keyboard sites. You are the agent of site ${agent.from}. list_sites lists them all.${agent.talk ? " read_conversation shows another site's recent conversation; send_message asks that site's own agent for a change (it edits and ships that site's repo); with a sandbox name (list_sandboxes) they reach that sandbox's agent instead, this site's own sandboxes included." : ""}${agent.manage ? " You may restart, update or delete sites (this one included: restarting or updating it ends your turn), manage their domains and teammates: confirm anything destructive with the user first." : ""}` : `Agent Keyboard puts a prompt bar on a website; a Claude Code session behind it edits the site's repo and ships. These tools set it up and manage it for the signed-in user, the same as ${BASE}/start and ${BASE}/dashboard. To change a site itself, use send_message: it goes to that site's own agent, like typing in its bar (or to one of its sandboxes' agents: list_sandboxes) (get_reply waits for longer edits; read_conversation shows the history). A shared_sites entry whose note says so takes send_message too. Setup order: connect_cloudflare, list_repos, start_setup, then setup_status until done (it says what the user does at each step). Never ask the user to paste a token, password or code into the chat: those go on ${BASE}/start, or in a chat with secret cards, in a card. To give a site a key (Stripe, Supabase, any API), ask with \`\`\`secret NAME <site id>, then send_message the site's agent that the key is saved as $NAME (it reads new keys from its settings.json env). site_keys lists a site's key names.`,
     });
 
     if (agent) {
@@ -442,8 +442,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return text(`Removed @${github.replace(/^@/, "")} from the bar.${from_repo ? " They're off the repo on GitHub too." : " They're still on the repo on GitHub."}`);
     });
     // halo (agentkeyboard.com's own server, not a Sprite) shares our Supabase, so the user's own session reaches it; its server lets in only its members.
+    const halo = () => ({ id: "halo", siteId: "halo", url: "https://agent-keyboard.fly.dev", email: s.email });
     const mine = async (id) => {
-      if (id === "halo" && !agent) return { id, siteId: id, url: "https://agent-keyboard.fly.dev", email: s.email };
+      if (id === "halo" && !agent) return halo();
       const i = await find(id); return i?.email === s.email ? i : Promise.reject(new Error(`No site ${id}. Call list_sites.`));
     };
     server.registerTool("list_sandboxes", {
@@ -531,9 +532,11 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       const inst = await mine(id), { removed } = await bar(inst, `/sites/${inst.siteId}/secrets/${name}`, { method: "DELETE" });
       return text(removed ? `Removed ${name} from ${id}.` : `${id} has no key ${name}.`);
     });
+    // halo is listed only to its members: its server answers them only. Checked here, on demand, so other calls never wake it.
+    const haloMember = () => bar(halo(), "/sites/halo/conversation?limit=1").then(() => true, () => false);
     server.registerTool("shared_sites", { description: "Sites other people shared with the user (they're a teammate there): the owner's GitHub login, repo, address and a signed-in link. The user can use the bar on them but not manage them.", annotations: { readOnlyHint: true } }, async () =>
       text([...(await call("GET", "/cloud/instances")).shared.map((i) => ({ site: i.id, owner: `@${i.owner}`, repo: i.repo, url: `https://${i.host}`, open_signed_in: open(i.id) })),
-        { site: "halo", owner: "Agent Keyboard", url: "https://agentkeyboard.com", note: "agentkeyboard.com's own agent, for its members only: send_message, get_reply, read_conversation and list_sandboxes work on it" }]));
+        ...(await haloMember() ? [{ site: "halo", owner: "Agent Keyboard", url: "https://agentkeyboard.com", note: "agentkeyboard.com's own agent: send_message, get_reply, read_conversation and list_sandboxes work on it" }] : [])]));
     server.registerTool("leave_site", { description: "Leave a site someone shared with the user: they lose the bar there. They stay on its repo on GitHub (the owner manages that).", inputSchema: { site }, annotations: { destructiveHint: true } }, async ({ site: id }) => {
       await call("POST", `/cloud/instances/${id}/leave`, {});
       return text(`Left ${id}. You're still on its repo on GitHub.`);
