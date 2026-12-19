@@ -106,6 +106,10 @@ async function repoToken(fullName) {
   const { id } = await gh(appJwt(), "GET", `/repos/${fullName}/installation`).catch((e) => Promise.reject(e.status === 404 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't reach ${fullName}. Add that repo to the app on GitHub (Settings → Applications), then try again.`), { code: 400 }) : e));
   return (await gh(appJwt(), "POST", `/app/installations/${id}/access_tokens`, { repositories: [fullName.split("/")[1]] })).token;
 }
+/** Rename a site's repo (as the App: it has Administration write). The new "owner/name". GitHub redirects the old name. */
+export async function renameRepo(fullName, name) {
+  return (await gh(await repoToken(fullName), "PATCH", `/repos/${fullName}`, { name })).full_name;
+}
 /** A public GitHub user by login: { id, login }, or null. */
 export const githubUser = (login) => gh(null, "GET", `/users/${encodeURIComponent(login)}`).then((u) => ({ id: u.id, login: u.login }), (e) => (e.status === 404 ? null : Promise.reject(e)));
 /** May `login` push to the repo? true for write, maintain or admin. */

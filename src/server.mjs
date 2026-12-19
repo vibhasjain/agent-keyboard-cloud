@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
-import { addCollaborator, appReady, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
+import { addCollaborator, appReady, renameRepo, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
@@ -1707,7 +1707,7 @@ async function dispatch(req, res, u, s, b) {
       await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
       return send(res, 200, { ok: true });
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret|rename)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1731,6 +1731,18 @@ async function dispatch(req, res, u, s, b) {
         if (!value || value.length > 8192) return send(res, 400, { error: "Paste the key (up to 8 KB)" });
         await mcpServer.bar(inst, `/sites/${inst.siteId}/secrets`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
         return send(res, 200, { saved: name });
+      }
+      if (m[2] === "rename") {
+        const name = String(b?.name ?? "").trim(), from = inst.repo;
+        if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) return send(res, 400, { error: "Type a repo name: letters, digits, - _ and . only" });
+        const to = await renameRepo(from, name).catch((e) => Promise.reject(e.status === 422 ? Object.assign(new Error(`${from.split("/")[0]} already has a repo named ${name}`), { code: 400 }) : e.status === 403 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't rename ${from}. Rename it on GitHub (Settings → General), then tell us the new name.`), { code: 400 }) : e));
+        await patch(inst.id, { repo: to });
+        // The Sprite's SITES still names the old repo: GitHub redirects it, but a new repo taking the old name would end that.
+        const re = `github\\.com([/:])${from.replace(/[.]/g, "\\.")}(?=\\.git|\")`;
+        await sprites(await mint(open(inst.assertion))).exec(inst.id, `node -e ${shq(`const f=process.env.HOME+"/ak.env",fs=require("fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(new RegExp(${JSON.stringify(re)},"gi"),"github.com$1"+${JSON.stringify(to)}))`)}`, { timeoutMs: 60e3 })
+          .catch((e) => console.error("rename sprite", inst.id, e.message));
+        console.log("rename", inst.id, from, "→", to);
+        return send(res, 200, { repo: to });
       }
       if (m[2] === "mcp") {
         await siteMcp(inst, b?.talk === true, b?.manage === true);
