@@ -975,7 +975,7 @@ function siteUrl(inst) {
 // The production address for the Sprite's AK_LIVE_URL ("Back to live", MCP sign-in return): the custom domain once added.
 const liveUrl = (inst) => (inst.customDomain?.host ? `https://${inst.customDomain.host}` : siteUrl(inst));
 // AK_PUBLIC_URL too: the Sprite's own address for MCP sign-in callbacks (the Host it sees is the Sprites relay).
-const liveUrlCmd = (inst) => `{ grep -v -e '^AK_LIVE_URL=' -e '^AK_PUBLIC_URL=' ~/ak.env || true; } > ~/ak.env.new && echo AK_LIVE_URL=${shq(liveUrl(inst))} >> ~/ak.env.new${inst.url ? ` && echo AK_PUBLIC_URL=${shq(inst.url.replace(/\/$/, ""))} >> ~/ak.env.new` : ""} && chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env && `;
+const liveUrlCmd = (inst) => `{ grep -v -e '^AK_LIVE_URL=' -e '^AK_PUBLIC_URL=' ~/ak.env || true; } > ~/ak.env.new && echo AK_LIVE_URL=${shq(liveUrl(inst))} >> ~/ak.env.new${inst.url ? ` && echo AK_PUBLIC_URL=${shq(inst.url.replace(/\/$/, ""))} >> ~/ak.env.new` : ""} && chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env && sed -i 's/Use only these injected tools: never add another MCP server, run an OAuth flow, or send anyone/Never send anyone/' ~/.claude/CLAUDE.md 2>/dev/null; `;
 /** The site, already signed in to the bar as `email`: a single-use magic-link token the widget redeems from #ak_handoff=. */
 async function handoff(inst, email) {
   const site = siteUrl(inst), token = await linkToken(email);
@@ -1172,7 +1172,7 @@ async function siteMcp(inst, talk, manage) {
   }
   await patch(inst.id, { mcp });
   const cfg = JSON.stringify({ mcpServers: { "agent-keyboard": { type: "http", url: `${mcp && (await api.gateway(mcp.connection))}/mcp` } } });
-  const note = `${MCP_NOTE} You have the agent-keyboard MCP tools when the site's owner sends a message (not for teammates): use them ${[talk && "to read the owner's other Agent Keyboard sites' conversations and to ask those sites' agents for changes (send_message)", manage && "to manage the owner's sites, this one included (restart, update, delete, domains, teammates; confirm destructive steps first)"].filter(Boolean).join(", and ")}. Use only these injected tools: never add another MCP server, run an OAuth flow, or send anyone an Agent Keyboard sign-in link.`;
+  const note = `${MCP_NOTE} You have the agent-keyboard MCP tools when the site's owner sends a message (not for teammates): use them ${[talk && "to read the owner's other Agent Keyboard sites' conversations and to ask those sites' agents for changes (send_message)", manage && "to manage the owner's sites, this one included (restart, update, delete, domains, teammates; confirm destructive steps first)"].filter(Boolean).join(", and ")}. Never send anyone an Agent Keyboard sign-in link. (Connecting other MCP servers for the owner is fine: use the bar's own MCP sign-in.)`;
   await api.exec(inst.id, [
     `mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md && sed -i '/${MCP_NOTE}/d' ~/.claude/CLAUDE.md`,
     on ? `printf '%s\n' ${shq(cfg)} > ~/ak-mcp.json && printf '\n%s\n' ${shq(note)} >> ~/.claude/CLAUDE.md` : "rm -f ~/ak-mcp.json",
