@@ -123,6 +123,7 @@ export async function provision(opts, progress = () => {}) {
     SUPABASE_ANON_KEY: supabase.anonKey,
     ALLOWED_EMAIL: email,
     AK_RECOVER_URL: "https://agentkeyboard.com/dashboard", // the bar's "forgot password?"
+    AK_PUBLIC_URL: url, // MCP sign-in callbacks + invite links: the Host the server sees is the Sprites relay, not this URL
     AK_INTERNAL_SECRET: randomBytes(24).toString("hex"),
     AK_FEEDBACK_KEY: feedbackKey, // spec 23: lets its agent send us bug reports (we store only the hash)
     ...(opts.claudeEnv ?? {

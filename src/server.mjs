@@ -974,7 +974,8 @@ function siteUrl(inst) {
 }
 // The production address for the Sprite's AK_LIVE_URL ("Back to live", MCP sign-in return): the custom domain once added.
 const liveUrl = (inst) => (inst.customDomain?.host ? `https://${inst.customDomain.host}` : siteUrl(inst));
-const liveUrlCmd = (inst) => `{ grep -v '^AK_LIVE_URL=' ~/ak.env || true; } > ~/ak.env.new && echo AK_LIVE_URL=${shq(liveUrl(inst))} >> ~/ak.env.new && chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env && `;
+// AK_PUBLIC_URL too: the Sprite's own address for MCP sign-in callbacks (the Host it sees is the Sprites relay).
+const liveUrlCmd = (inst) => `{ grep -v -e '^AK_LIVE_URL=' -e '^AK_PUBLIC_URL=' ~/ak.env || true; } > ~/ak.env.new && echo AK_LIVE_URL=${shq(liveUrl(inst))} >> ~/ak.env.new${inst.url ? ` && echo AK_PUBLIC_URL=${shq(inst.url.replace(/\/$/, ""))} >> ~/ak.env.new` : ""} && chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env && `;
 /** The site, already signed in to the bar as `email`: a single-use magic-link token the widget redeems from #ak_handoff=. */
 async function handoff(inst, email) {
   const site = siteUrl(inst), token = await linkToken(email);
