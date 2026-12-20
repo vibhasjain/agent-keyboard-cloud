@@ -13,7 +13,7 @@ import { z } from "zod";
 // A site agent (spec #16) gets the relay tools; the manage tools only when allowed; never the setup tools.
 const SITE_TOOLS = ["whoami", "list_sites", "domain_status", "check_domain"]; // with either switch
 const TALK_TOOLS = ["read_conversation", "send_message", "get_reply", "list_sandboxes"];
-const MANAGE_TOOLS = ["site_action", "rename_repo", "add_domain", "buy_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
+const MANAGE_TOOLS = ["site_action", "rename_repo", "transfer_repo", "add_domain", "buy_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
 const ACCESS_TTL = 3600e3, REFRESH_TTL = 90 * 864e5, CODE_TTL = 5 * 60e3;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const sha = (s) => createHash("sha256").update(s).digest("base64url");
@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "rename_repo", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "buy_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
+    confirm: ["site_action", "rename_repo", "transfer_repo", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "buy_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
@@ -443,6 +443,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("rename_repo", { description: "Rename a site's GitHub repo (same owner, new name). GitHub forwards the old name; Agent Keyboard and the site's agent switch to the new one. Confirm the new name with the user first.", inputSchema: { site, name: z.string().describe("The new repo name only, without the owner, e.g. onionskin.studio") } }, async ({ site: id, name }) => {
       const r = await call("POST", `/cloud/instances/${id}/rename`, { name });
       return text(`Renamed: the repo is now ${r.repo}. Its old address forwards there. The site's agent picks up the new name at its next restart or update; until then it pushes through the forward.`);
+    });
+    server.registerTool("transfer_repo", { description: "Move a site's GitHub repo to another account or organisation (keeps its name), as the signed-in owner: they must be able to create repos there. GitHub forwards the old address; Agent Keyboard and the site's agent switch to the new one. Deploy keys, secrets and Actions move with the repo. Confirm the new owner with the user first.", inputSchema: { site, owner: z.string().describe("The GitHub account or organisation to move it to, e.g. onionskin-studio") } }, async ({ site: id, owner }) => {
+      const r = await call("POST", `/cloud/instances/${id}/transfer`, { owner });
+      return text(`Moved: the repo is now ${r.repo}. Its old address forwards there, and the site's agent picks up the new one at its next restart or update. If Agent Keyboard's GitHub app isn't installed on ${owner} yet, install it there (agentkeyboard.com/dashboard) so teammates and setup keep working; list_repos shows whether it can see the repo.`);
     });
     server.registerTool("remove_domain", { description: "Remove a site's custom domain from Cloudflare Pages (its DNS record stays).", inputSchema: { site }, annotations: { destructiveHint: true } }, async ({ site: id }) => {
       await call("POST", `/cloud/instances/${id}/domain-remove`, {});

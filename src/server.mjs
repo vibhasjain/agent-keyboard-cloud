@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
-import { addCollaborator, appReady, renameRepo, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
+import { addCollaborator, appReady, renameRepo, transferRepo, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
@@ -1708,7 +1708,7 @@ async function dispatch(req, res, u, s, b) {
       await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
       return send(res, 200, { ok: true });
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret|rename)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret|rename|transfer)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1733,16 +1733,26 @@ async function dispatch(req, res, u, s, b) {
         await mcpServer.bar(inst, `/sites/${inst.siteId}/secrets`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
         return send(res, 200, { saved: name });
       }
-      if (m[2] === "rename") {
-        const name = String(b?.name ?? "").trim(), from = inst.repo;
-        if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) return send(res, 400, { error: "Type a repo name: letters, digits, - _ and . only" });
-        const to = await renameRepo(from, name).catch((e) => Promise.reject(e.status === 422 ? Object.assign(new Error(`${from.split("/")[0]} already has a repo named ${name}`), { code: 400 }) : e.status === 403 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't rename ${from}. Rename it on GitHub (Settings → General), then tell us the new name.`), { code: 400 }) : e));
+      if (m[2] === "rename" || m[2] === "transfer") {
+        const name = String(b?.name ?? "").trim(), owner = String(b?.owner ?? "").trim().replace(/^@/, ""), from = inst.repo;
+        let to;
+        if (m[2] === "transfer") {
+          if (!/^[a-z\d](?:[a-z\d-]{0,38})$/i.test(owner)) return send(res, 400, { error: "Type the GitHub account or organisation to move it to" });
+          if (owner.toLowerCase() === from.split("/")[0].toLowerCase()) return send(res, 400, { error: `${from} is already under ${owner}` });
+          await fresh(inst.login);
+          const gu = await ghUser(inst.login);
+          if (!gu) return send(res, 400, { error: "Your GitHub sign-in expired. Sign in again at agentkeyboard.com/dashboard, then try again." });
+          to = await transferRepo(gu.token, from, owner).catch((e) => Promise.reject([403, 404, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to move ${from} to ${owner} (${e.message.replace(/^github [^:]+: /, "")}). You must be able to create repos in ${owner}, and it can't already have a repo named ${from.split("/")[1]}. Or transfer it on GitHub (Settings → General → Transfer ownership), then tell us.`), { code: 400 }) : e));
+        } else {
+          if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) return send(res, 400, { error: "Type a repo name: letters, digits, - _ and . only" });
+          to = await renameRepo(from, name).catch((e) => Promise.reject(e.status === 422 ? Object.assign(new Error(`${from.split("/")[0]} already has a repo named ${name}`), { code: 400 }) : e.status === 403 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't rename ${from}. Rename it on GitHub (Settings → General), then tell us the new name.`), { code: 400 }) : e));
+        }
         await patch(inst.id, { repo: to });
         // The Sprite's SITES still names the old repo: GitHub redirects it, but a new repo taking the old name would end that.
         const re = `github\\.com([/:])${from.replace(/[.]/g, "\\.")}(?=\\.git|\")`;
         await sprites(await mint(open(inst.assertion))).exec(inst.id, `node -e ${shq(`const f=process.env.HOME+"/ak.env",fs=require("fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(new RegExp(${JSON.stringify(re)},"gi"),"github.com$1"+${JSON.stringify(to)}))`)}`, { timeoutMs: 60e3 })
           .catch((e) => console.error("rename sprite", inst.id, e.message));
-        console.log("rename", inst.id, from, "→", to);
+        console.log(m[2], inst.id, from, "→", to);
         return send(res, 200, { repo: to });
       }
       if (m[2] === "mcp") {

@@ -110,6 +110,12 @@ async function repoToken(fullName) {
 export async function renameRepo(fullName, name) {
   return (await gh(await repoToken(fullName), "PATCH", `/repos/${fullName}`, { name })).full_name;
 }
+/** Move a site's repo to another account or organisation, as the signed-in owner (their user token: GitHub checks they
+ *  may create repos there). Keeps the name. The new "owner/name"; GitHub redirects the old one. */
+export async function transferRepo(token, fullName, owner) {
+  const r = await gh(token, "POST", `/repos/${fullName}/transfer`, { new_owner: owner });
+  return `${r.owner?.login ?? owner}/${r.name ?? fullName.split("/")[1]}`;
+}
 /** A public GitHub user by login: { id, login }, or null. */
 export const githubUser = (login) => gh(null, "GET", `/users/${encodeURIComponent(login)}`).then((u) => ({ id: u.id, login: u.login }), (e) => (e.status === 404 ? null : Promise.reject(e)));
 /** May `login` push to the repo? true for write, maintain or admin. */
