@@ -1192,18 +1192,20 @@ async function runImport(inst, auth) {
     return { error: e.message };
   }
 }
-/** The old site's origins (CORS) and sandbox preview pattern, onto the Sprite: origins are added, a preview
+/** The old site's origins (CORS), sandbox preview pattern and per-page sessions, onto the Sprite: origins are added, a preview
  *  only when it has none yet (Connect Cloudflare sets its own later). Returns what it applied. */
 async function applyMoved(api, id, r) {
   const origins = (r.origins ?? []).filter((o) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o));
-  if (!origins.length && !r.sandboxPreview) return null;
+  if (!origins.length && !r.sandboxPreview && r.sessionScope !== "page") return null;
   const { out } = await api.exec(id, `. ~/ak.env; printf '%s\\n%s' "$SITES" "$EXTRA_ORIGINS"`, { timeoutMs: 60e3 });
   const [sitesJson, had = ""] = out.trim().split("\n");
   const sites = JSON.parse(sitesJson), was = had.split(",").filter(Boolean);
   const preview = !sites[0].sandbox && r.sandboxPreview ? r.sandboxPreview : null;
   if (preview) sites[0].sandbox = { preview };
+  const pages = r.sessionScope === "page" && sites[0].sessionScope !== "page";
+  if (pages) sites[0].sessionScope = "page";
   const added = origins.filter((o) => !was.includes(o));
-  if (!added.length && !preview) return null;
+  if (!added.length && !preview && !pages) return null;
   const lines = `SITES=${shq(JSON.stringify(sites))}\nEXTRA_ORIGINS=${shq([...was, ...added].join(","))}\n`;
   await api.exec(id, [
     `grep -v -e '^SITES=' -e '^EXTRA_ORIGINS=' ~/ak.env > ~/ak.env.new`,
@@ -1211,7 +1213,7 @@ async function applyMoved(api, id, r) {
     `chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env`,
     `sprite-env services restart ak`,
   ].join(" && "), { timeoutMs: 120e3 });
-  return { origins: added, preview };
+  return { origins: added, preview, pages };
 }
 /** What came over, in a sentence (the popup, the dashboard and the MCP say the same). */
 function importReport(r, origin) {
@@ -1222,6 +1224,7 @@ function importReport(r, origin) {
   return `Brought over ${what} from ${host}.` +
     (a?.origins?.length ? ` The bar now also works on ${a.origins.map((o) => o.replace(/^https:\/\//, "")).join(", ")}.` : "") +
     (a?.preview ? ` Sandboxes preview at ${a.preview}.` : "") +
+    (a?.pages ? " Each page keeps its own conversation, as before." : "") +
     (r.envNames?.length ? ` Paste these values again by asking the bar: ${r.envNames.join(", ")}.` : "");
 }
 const page = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/cloud/cloud.css"></head><body><div class="wrap"><main class="card">${inner}</main></div></body></html>`;
