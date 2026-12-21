@@ -110,6 +110,10 @@ async function repoToken(fullName) {
 export async function renameRepo(fullName, name) {
   return (await gh(await repoToken(fullName), "PATCH", `/repos/${fullName}`, { name })).full_name;
 }
+/** Make a site's repo public or private (as the App: Administration write). */
+export async function setRepoVisibility(fullName, visibility) {
+  return (await gh(await repoToken(fullName), "PATCH", `/repos/${fullName}`, { visibility })).visibility;
+}
 /** Move a site's repo to another account or organisation, as the signed-in owner (their user token: GitHub checks they
  *  may create repos there). Keeps the name. The new "owner/name"; GitHub redirects the old one. */
 export async function transferRepo(token, fullName, owner) {

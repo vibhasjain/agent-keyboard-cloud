@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
-import { addCollaborator, appReady, renameRepo, transferRepo, deployKeysOff, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
+import { addCollaborator, appReady, renameRepo, setRepoVisibility, transferRepo, deployKeysOff, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
@@ -1834,7 +1834,7 @@ async function dispatch(req, res, u, s, b) {
       await patch(inst.id, (c) => ({ team: (c.team ?? []).filter((x) => x.id !== t.id) }));
       return send(res, 200, { ok: true });
     }
-    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret|rename|transfer)$/);
+    const m = u.pathname.match(/^\/cloud\/instances\/([\w-]+)\/(restart|update|autoupdate|delete|tag|pages|domain|domain-remove|domain-check|domain-buy|invite|uninvite|review|mcp|email|email-remove|import|import-skip|secret|rename|transfer|visibility)$/);
     if (req.method === "POST" && m) {
       const found = s && (await find(m[1])), inst = found?.email === s?.email ? found : null;
       if (!inst) return send(res, 404, { error: "No such instance" });
@@ -1858,6 +1858,13 @@ async function dispatch(req, res, u, s, b) {
         if (!value || value.length > 8192) return send(res, 400, { error: "Paste the key (up to 8 KB)" });
         await mcpServer.bar(inst, `/sites/${inst.siteId}/secrets`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
         return send(res, 200, { saved: name });
+      }
+      if (m[2] === "visibility") {
+        const v = b?.visibility;
+        if (v !== "public" && v !== "private") return send(res, 400, { error: "Choose public or private" });
+        const now = await setRepoVisibility(inst.repo, v).catch((e) => Promise.reject([403, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to make ${inst.repo} ${v} (${e.message.replace(/^github [^:]+: /, "")}). An organisation may block it; change it on GitHub (Settings → General → Danger Zone).`), { code: 400 }) : e));
+        console.log("visibility", inst.id, inst.repo, now);
+        return send(res, 200, { repo: inst.repo, visibility: now });
       }
       if (m[2] === "rename" || m[2] === "transfer") {
         const name = String(b?.name ?? "").trim(), owner = String(b?.owner ?? "").trim().replace(/^@/, ""), from = inst.repo;

@@ -13,7 +13,7 @@ import { z } from "zod";
 // A site agent (spec #16) gets the relay tools; the manage tools only when allowed; never the setup tools.
 const SITE_TOOLS = ["whoami", "list_sites", "domain_status", "check_domain"]; // with either switch
 const TALK_TOOLS = ["read_conversation", "send_message", "get_reply", "list_sandboxes"];
-const MANAGE_TOOLS = ["site_action", "rename_repo", "transfer_repo", "add_domain", "buy_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
+const MANAGE_TOOLS = ["site_action", "rename_repo", "transfer_repo", "set_repo_visibility", "add_domain", "buy_domain", "remove_domain", "invite_teammate", "update_teammate", "remove_teammate"];
 const ACCESS_TTL = 3600e3, REFRESH_TTL = 90 * 864e5, CODE_TTL = 5 * 60e3;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const sha = (s) => createHash("sha256").update(s).digest("base64url");
@@ -62,7 +62,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     jwksUrl: `${BASE}/.well-known/jwks.json`,
     iss: BASE,
     aud: "anymcp",
-    confirm: ["site_action", "rename_repo", "transfer_repo", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "buy_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
+    confirm: ["site_action", "rename_repo", "transfer_repo", "set_repo_visibility", "remove_domain", "remove_teammate", "remove_email", "remove_site_key", "send_feedback", "site_settings", "send_message", "start_setup", "add_domain", "buy_domain", "invite_teammate", "update_teammate", "setup_email", "leave_site"], // every write: a pushed message (never confirmed) can then only read, apart from pushAuto
     pushAuto: ["site_settings"], // "Let my agent act on … news without asking": our news may change a site's settings, and the agent says what it did
     secrets: true, // anymcp's ```secret NAME scope cards: the value goes from its bar to window.anymcp.secret on our pages
     model: "sonnet",
@@ -445,6 +445,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     server.registerTool("rename_repo", { description: "Rename a site's GitHub repo (same owner, new name). GitHub forwards the old name; Agent Keyboard and the site's agent switch to the new one. Confirm the new name with the user first.", inputSchema: { site, name: z.string().describe("The new repo name only, without the owner, e.g. onionskin.studio") } }, async ({ site: id, name }) => {
       const r = await call("POST", `/cloud/instances/${id}/rename`, { name });
       return text(`Renamed: the repo is now ${r.repo}. Its old address forwards there. The site's agent was restarted to use it (a turn it was running is cut off).`);
+    });
+    server.registerTool("set_repo_visibility", { description: "Make a site's GitHub repo public or private. Before making it public, tell the user the whole git history becomes visible to anyone (not just today's files), suggest checking it for keys, .env files or personal data, and only call this after they confirm. The site's agent is unaffected. Making it private stops a site served by GitHub Pages on a free GitHub plan; warn the user if the site is hosted there.", inputSchema: { site, visibility: z.enum(["public", "private"]) }, annotations: { destructiveHint: true } }, async ({ site: id, visibility }) => {
+      const r = await call("POST", `/cloud/instances/${id}/visibility`, { visibility });
+      return text(`Done: ${r.repo} is now ${r.visibility}.`);
     });
     server.registerTool("transfer_repo", { description: "Move a site's GitHub repo to another account or organisation (keeps its name), as the signed-in owner: they must be able to create repos there. GitHub forwards the old address; Agent Keyboard and the site's agent switch to the new one. Deploy keys, secrets and Actions move with the repo. Confirm the new owner with the user first.", inputSchema: { site, owner: z.string().describe("The GitHub account or organisation to move it to, e.g. onionskin-studio") } }, async ({ site: id, owner }) => {
       const r = await call("POST", `/cloud/instances/${id}/transfer`, { owner });
