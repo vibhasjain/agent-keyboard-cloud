@@ -23,9 +23,9 @@
 <main class="wrap">
   <div class="top"><a class="brand" href="https://agentkeyboard.com"><img src="https://agentkeyboard.com/typewriter-mark.png" alt=""><b>Agent Keyboard</b></a></div>
   <div class="headrow"><h1>Add a site</h1><span id="acts"></span></div>
-  <p>Your own Agent Keyboard on a Fly.io Sprite, in five steps with no terminal. Everything runs in <b>your</b> Fly and Cloudflare accounts with <b>your</b> Claude subscription. We only set it up.</p>
+  <p>Your own Agent Keyboard on a Fly.io Sprite, in a few steps with no terminal. Everything runs in <b>your</b> Fly account (and your Cloudflare account, if we host your site) with <b>your</b> Claude subscription. We only set it up.</p>
   <div id="app" class="card" aria-live="polite"><p>Loading…</p></div>
-  <p class="small">What we keep: your GitHub email and login, your GitHub sign-in token (encrypted, so you stay signed in), the repo you pick, and an encrypted Fly credential that lets the dashboard restart, update or delete your Sprite. You can revoke it any time in your Fly dashboard under Tokens ("Agent (auth.md)"). Your Cloudflare token goes into your repo's GitHub Actions secrets (and is kept encrypted here to set up your other sites); disconnect it on the dashboard, or revoke it any time on Cloudflare's token page. Your Claude token goes into a connector in your Fly account and never reaches us. A light instance costs about $1/month on Fly, which Fly's Free plan covers: it includes $5 of usage a month once you add a card. New Fly accounts get a $1 trial credit for 7 days, no card needed.</p>
+  <p class="small">What we keep: your GitHub email and login, your GitHub sign-in token (encrypted, so you stay signed in), the repo you pick, and an encrypted Fly credential that lets the dashboard restart, update or delete your Sprite. You can revoke it any time in your Fly dashboard under Tokens ("Agent (auth.md)"). If we host your site, your Cloudflare token goes into your repo's GitHub Actions secrets (and is kept encrypted here to set up your other sites); disconnect it on the dashboard, or revoke it any time on Cloudflare's token page. Your Claude token goes into a connector in your Fly account and never reaches us. A light instance costs about $1/month on Fly, which Fly's Free plan covers: it includes $5 of usage a month once you add a card. New Fly accounts get a $1 trial credit for 7 days, no card needed.</p>
   <p class="small">Prefer your own agent? Add our MCP server, <code>https://agentkeyboard.com/mcp</code>, to Claude, ChatGPT or any agent that supports MCP, and it can set up and manage your sites for you.</p>
 </main>
 <script>
@@ -48,19 +48,21 @@ const api = async (path, body) => {
   if (!r.ok) throw Object.assign(new Error(d.error || "Something went wrong (" + r.status + ")"), { data: d });
   return d;
 };
-// Cloudflare, Fly and Claude are connected once for all your sites; each new site is just pick + install.
-const STEPS = [["cloudflare", "Connect Cloudflare"], ["fly", "Connect Fly.io"], ["claude", "Sign in to Claude"], ["site", "Pick your site and its domain"], ["install", "Install Agent Keyboard"], ["done", "Done"]];
-const order = { cloudflare: 0, fly: 1, claude: 2, connector: 2, site: 3, ready: 3, install: 4, done: 5 };
+// Fly and Claude are connected once for all your sites; each new site is just pick + install. Cloudflare is asked for
+// during install, only when we host the site (spec 43); a site that already deploys from its repo keeps its host.
+const STEPS = [["fly", "Connect Fly.io"], ["claude", "Sign in to Claude"], ["site", "Pick your site and its domain"], ["install", "Install Agent Keyboard"], ["done", "Done"]];
+const order = { fly: 0, claude: 1, connector: 1, site: 2, ready: 2, install: 3, host: 3, cloudflare: 3, done: 4 };
+const HOSTS = [["netlify", "Netlify"], ["vercel", "Vercel"], ["ghpages", "GitHub Pages"], ["other", "Somewhere else"], ["pages", "Nowhere yet: host it for me"]];
 const steps = (s) => `<ol class="steps">${STEPS.map(([k, t], i) => `<li class="${i < order[s] || s === "done" ? "ok" : i === order[s] ? "now" : ""}">${t}</li>`).join("")}</ol>`;
 let timer, lastStep, copied = "";
 const RECONNECT = new URLSearchParams(location.search).has("reconnect"); // the dashboard sent us: Fly rejected our sign-in
 
-let billing = null; // spec 27: set when Agent Keyboard's Claude is offered
+let billing = null, ME = {}; // spec 27: set when Agent Keyboard's Claude is offered
 async function render() {
   clearTimeout(timer);
   let me;
   try { me = await api("me"); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  billing = me.billing;
+  billing = me.billing; ME = me;
   // Signed in: their GitHub avatar opens the account menu (as on the dashboard), with Your sites for returning users.
   if (me.signedIn && !document.querySelector(".acct-menu")) {
     document.querySelector(".top").insertAdjacentHTML("beforeend", `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span>${me.hasSites ? `<a href="/dashboard"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>Your sites</a>` : ""}<button type="button" id="out"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Sign out</button>${me.instance ? "" : `<button type="button" id="del"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete account</button>`}</div></details>`);
@@ -79,20 +81,19 @@ async function render() {
   const idle = !f || ["error", "done", "ready"].includes(f.step) && lastStep === undefined;
   // Not mid-install: the flow keeps running server-side, so "Cancel" there would mislead.
   document.getElementById("acts").innerHTML = me.hasSites && idle ? `<a class="btn ghost" href="/dashboard">Cancel</a>` : "";
-  if (idle && !me.cloudflare) return cloudflare(me);
   if (idle && !(me.fly && me.claudeSignIn)) return account();
   if (idle && RECONNECT) return location.replace("/dashboard");
   if (idle) return pick(me, f?.step === "error" ? f.error : null);
   show(f);
 }
 
-// Step 1: your site is hosted on Cloudflare Pages in your own account, so connect it first (once).
+// During install, when we host the site: Cloudflare Pages in your own account, connected once. The flow carries on by itself.
 function cloudflare(me) {
-  $app.innerHTML = `<p><b>1. Connect Cloudflare.</b> Your site is hosted on Cloudflare Pages in your own account: fast, a preview for every change, and your own domain, all on Cloudflare's free plan. Open Cloudflare's token page, already filled in for Agent Keyboard. New to Cloudflare? Sign up there first; it's free.</p>
+  $app.innerHTML = `<p><b>Connect Cloudflare.</b> We'll host your site on Cloudflare Pages in your own account: fast, a preview for every change, and your own domain, all on Cloudflare's free plan. Open Cloudflare's token page, already filled in for Agent Keyboard. New to Cloudflare? Sign up there first; it's free.</p>
     <div class="row"><a class="btn ghost" href="${esc(me.cloudflareTokenUrl)}" target="_blank" rel="noopener">Open Cloudflare</a></div>
     <p>Scroll down, click <b>Continue to summary</b>, then <b>Create token</b>. Copy the token and paste it here.</p>
     <form id="cff"><label for="cft">Cloudflare token</label><input id="cft" type="password" autocomplete="off" spellcheck="false" required>
-    <div class="row"><button class="btn">Connect</button></div></form>${steps("cloudflare")}`;
+    <div class="row"><button class="btn">Connect</button></div></form>${steps("install")}`;
   document.getElementById("cff").onsubmit = async (e) => {
     e.preventDefault();
     const btn = e.submitter; btn.disabled = true; btn.textContent = "Checking…";
@@ -110,16 +111,16 @@ async function account() {
 async function pick(me, error, exists, typed) {
   let repos = [];
   try { repos = (await api("repos")).repos; } catch (e) { error = e.message; }
-  $app.innerHTML = `<p><b>4. Pick your site and its domain.</b> Cloudflare connected (${esc(me.cloudflare)}) · Fly.io connected · Claude connected.</p>
+  $app.innerHTML = `<p><b>3. Pick your site and its domain.</b> Fly.io connected · Claude connected.</p>
     ${exists ? `<div id="reuse"><p>You already have <b>${esc(exists)}</b> on GitHub. Did you mean to use it for this site?</p><div class="row"><button class="btn" type="button" id="use">Use ${esc(exists)}</button><button class="btn ghost" type="button" id="other">Pick another name</button></div></div>` : error ? `<p class="err">${esc(error)}</p>` : ""}
     <form id="f">
       <label for="repo">Your site's repo</label>
       <select id="repo"><option value="">I don't have a site yet</option>${repos.map((r) => `<option value="${esc(r.full_name)}" data-home="${esc(r.homepage)}">${esc(r.full_name)}</option>`).join("")}</select>
       <p class="small">${repos.length ? `Showing repos from ${esc([...new Set(repos.map((r) => r.full_name.split("/")[0]))].join(", "))}. ` : ""}Repo in an organization, or one you left out? <a href="${esc(me.installUrl)}">Add it on GitHub</a>: pick the organization (or your account), then its repos. If you don't own the organization, GitHub asks its owners to approve.</p>
       <div id="has"><label for="domain">Its live domain (optional)</label><input id="domain" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
-        <p class="small">Leave it blank to stage: every change gets its own preview link on Cloudflare Pages, and the bar ships to your live site when you tell it to. With a domain, changes go live right away.</p></div>
+        <p class="small">Where it's live now, if it is. A site that already deploys from its repo (Netlify, Vercel, GitHub Pages) stays there: the bar pushes to it and your host deploys as it does today. A site that isn't hosted yet goes on Cloudflare Pages in your own Cloudflare account.</p></div>
       <div id="none" hidden><label for="name">Name for your new site</label><input id="name" value="my-site" autocomplete="off" autocapitalize="off" spellcheck="false">
-        <p class="small">We'll create the repo on your GitHub with a starter page, hosted on Cloudflare Pages.</p></div>
+        <p class="small">We'll create the repo on your GitHub with a starter page, hosted on Cloudflare Pages in your own Cloudflare account.</p></div>
       <div class="row"><button class="btn">Continue</button></div>
     </form>${steps("site")}`;
   const sel = document.getElementById("repo"), dom = document.getElementById("domain");
@@ -154,7 +155,7 @@ function show(f) {
     return;
   }
   if (f.step === "fly" && f.userCode) {
-    $app.innerHTML = `${RECONNECT ? `<p class="err">Fly stopped accepting our sign-in to your account (revoked or expired). Connect it again; your sites keep running.</p>` : ""}<p><b>2. Connect Fly.io.</b> Your sites run on Sprites in your own Fly account. The button copies this code and opens Fly: sign in there, then paste it when Fly asks. If you don't have a Fly account yet, you'll make one there. This page continues by itself.</p>
+    $app.innerHTML = `${RECONNECT ? `<p class="err">Fly stopped accepting our sign-in to your account (revoked or expired). Connect it again; your sites keep running.</p>` : ""}<p><b>1. Connect Fly.io.</b> Your sites run on Sprites in your own Fly account. The button copies this code and opens Fly: sign in there, then paste it when Fly asks. If you don't have a Fly account yet, you'll make one there. This page continues by itself.</p>
       <div class="code">${esc(f.userCode)}</div><div class="row"><a class="btn" id="open" href="${esc(f.verifyUrl)}" target="_blank" rel="noopener">Copy code &amp; open Fly.io</a></div><p class="small" id="copied" role="status">${esc(copied)}</p>${steps(f.step)}`;
     document.getElementById("open").onclick = () =>
       navigator.clipboard.writeText(f.userCode).then(
@@ -162,7 +163,7 @@ function show(f) {
         () => (document.getElementById("copied").textContent = copied = `Couldn't copy automatically. Type ${f.userCode} on Fly when it asks for the code.`),
       );
   } else if (f.step === "claude") {
-    $app.innerHTML = `<p><b>3. Sign in to Claude.</b> Approve on claude.ai, then paste the code it shows you here. The token goes into a connector in your own Fly account, shared by all your sites.</p>
+    $app.innerHTML = `<p><b>2. Sign in to Claude.</b> Approve on claude.ai, then paste the code it shows you here. The token goes into a connector in your own Fly account, shared by all your sites.</p>
       ${f.error ? `<p class="err">${esc(f.error)}</p>` : ""}
       ${f.loginUrl ? `<a class="btn" href="${esc(f.loginUrl)}" target="_blank" rel="noopener">Sign in to Claude</a>
       <form id="c"><label for="code">Code from Claude</label><input id="code" type="password" autocomplete="off" spellcheck="false" required><div class="row"><button class="btn">Continue</button></div></form>` : `<p>Getting a sign-in link…</p>`}
@@ -184,6 +185,24 @@ function show(f) {
       };
       return; // don't poll while the user is typing; a submit shows the next step
     }
+  } else if (f.step === "cloudflare") {
+    return cloudflare(ME); // its Connect carries the flow on; render() then follows it
+  } else if (f.step === "host") {
+    const det = HOSTS.find(([k]) => k === f.detected);
+    $app.innerHTML = `<p><b>Where is this site hosted now?</b> ${det ? `It looks like ${esc(det[1])}; we need the address it's live at.` : "We couldn't tell from its repo or domain."} If it already deploys from its repo, it stays there: the bar pushes to it and your host deploys as it does today. If it isn't hosted yet, we host it on Cloudflare Pages in your own account.</p>
+      <form id="h"><fieldset class="choices"><legend class="small">Hosted on</legend>${HOSTS.map(([k, t]) => `<label><input type="radio" name="kind" value="${k}" required${k === (det?.[0] ?? "") ? " checked" : ""}>${esc(t)}</label>`).join("")}</fieldset>
+      <div id="hd"><label for="hdom">The address it's live at</label><input id="hdom" placeholder="example.com" value="${esc(f.domain ?? "")}" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></div>
+      <div class="row"><button class="btn">Continue</button></div></form>${steps(f.step)}`;
+    const form = document.getElementById("h"), dom = document.getElementById("hdom");
+    const sync = () => { const k = form.kind.value; document.getElementById("hd").hidden = k === "pages"; dom.required = !!k && k !== "pages"; };
+    form.onchange = sync; sync();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      e.submitter.disabled = true;
+      try { show(await api("start/host", { kind: form.kind.value, domain: dom.value })); }
+      catch (err) { form.querySelector(".err")?.remove(); form.insertAdjacentHTML("afterbegin", `<p class="err">${esc(err.message)}</p>`); e.submitter.disabled = false; }
+    };
+    return; // don't poll while the user answers
   } else if (f.step === "done") {
     const r = f.result;
     const pe = r.pagesError ? `<p class="err">Hosting didn't finish: ${esc(r.pagesError)} Retry it from the dashboard.</p>` : "";

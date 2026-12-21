@@ -87,6 +87,11 @@ jobs:
             for d in dist build out _site; do if [ -d "$d" ]; then DIR=$d; break; fi; done
           fi
           if [ -z "$DIR" ]; then
+            # Never upload a repo root that isn't a plain static site (it could be private code, or a site another host builds).
+            if [ ! -f index.html ] || [ -f netlify.toml ] || [ -f vercel.json ]; then
+              echo "::error::Not deploying: no build output, and the repo root isn't a plain static site (no index.html, or it has netlify.toml / vercel.json, so another host builds it). Add a build script that writes dist/, build/, out/ or _site/, or keep the site on its current host."
+              exit 1
+            fi
             DIR=$RUNNER_TEMP/site; mkdir -p "$DIR"
             tar --exclude='*/.*' --exclude=./node_modules --exclude=./functions -cf - . | tar -xf - -C "$DIR"
           fi

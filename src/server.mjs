@@ -453,29 +453,55 @@ async function runSite(flow) {
   const { path: tagPath, previous } = r.starter ? { path: null, previous: null } : await addTag(user.token, r.repo, r.tag, undefined, true).catch(() => ({ path: null, previous: null }));
   await insts.put(r.sprite, { id: r.sprite, tagPath, previous, email: flow.email, login: flow.login, siteId: r.siteId, repo: r.repo, domain: r.domain, url: r.url, connection: r.connection, starter: r.starter, tag: r.tag, feedback: r.feedback, via: flow.via, ready: false, ref: REF, version, ...(ours ? { aiKey: sha(token) } : {}), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), assertion: seal(flow.assertion) });
   notify(flow.email);
-  // Every site is hosted on Cloudflare Pages (connected before the flow starts).
-  await setFlow(flow, { assertion: null, detail: "hosting your site on Cloudflare Pages" });
-  const c = await cfs.get(flow.email);
-  await setupPages(r.sprite, user.token, c);
-  let inst = await find(r.sprite);
-  // The live domain typed at setup becomes the site's custom domain, as if added on the dashboard.
-  if (flow.domain && inst?.pages?.state === "live" && HOST.test(flow.domain) && !/\.(pages\.dev|sprites\.app|workers\.dev)$/.test(flow.domain)) {
-    await setFlow(flow, { detail: `connecting ${flow.domain}` });
-    await addDomain(inst, c, flow.domain).catch((e) => console.error("domain", r.sprite, e.message));
-    // Moving a domain between Pages projects takes it down for about a minute (522). Don't say done before
-    // it serves again: "Bring them over" checks the live page for the old bar and falls back to a password page.
-    await setFlow(flow, { detail: `waiting for ${flow.domain} to come back up` });
-    for (let t = 0; t < 36 && !(await fetch(`https://${flow.domain}/`, { signal: AbortSignal.timeout(5000) }).then((x) => x.ok, () => false)); t++) await new Promise((ok) => setTimeout(ok, 5000));
-    inst = await find(r.sprite);
-  }
-  if (inst) await patch(inst.id, { ready: true }); // the dashboard's Bring them over un-grays
-  // After Pages, so its push deploys through the workflow setupPages added.
-  const asked = !!inst && !r.starter && !tagPath && !previous && (await askForTag(inst));
-  const pages = inst?.pages ?? {}, fly = inst?.fly ?? {};
-  step(flow, "done", { result: { url: fly.live ?? pages.live ?? r.url, pagesError: pages.state === "error" ? pages.error : fly.state === "error" ? fly.error : null, tag: r.tag, starter: r.starter, repo: r.repo, tagPath, previous, asked } });
+  await setFlow(flow, { assertion: null });
+  await hostSite(flow);
 }
 
-const flowView = async (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, sprite: f.sprite, migrate: f.sprite && (await find(f.sprite))?.migrate?.state };
+// Spec 43: a site that already deploys from its repo (Netlify, Vercel, GitHub Pages…) keeps that host; starter sites,
+// empty repos and "host it for me" go to Cloudflare Pages (Cloudflare is asked for only then); a fly.toml app goes to Fly.
+// Unclear, or a kept host with no live domain typed: the flow stops at "host" and the start page asks.
+async function hostSite(flow) {
+  let inst = await find(flow.sprite);
+  const user = await ghUser(flow.login);
+  if (!user) throw new Error("Your GitHub sign-in expired. Sign in again.");
+  let kind = flow.host ?? (inst.starter ? "pages" : null);
+  if (!kind) {
+    await setFlow(flow, { detail: "checking where your site is hosted" });
+    const live = (await getRepo(user.token, inst.repo)).default_branch || "main";
+    kind = (await flyApp(user.token, inst.repo, live).catch(() => null)) ? "fly" : await detectHost(user.token, inst.repo, live, flow.domain).catch(() => null);
+    if (!kind || (HOSTS[kind] && !flow.domain)) return step(flow, "host", { detected: kind });
+  }
+  if (HOSTS[kind]) {
+    await setFlow(flow, { detail: `keeping your ${HOSTS[kind]} setup` });
+    await setupHost(inst.id, user.token, kind, flow.domain);
+  } else if (kind === "fly") {
+    await setupPages(inst.id, user.token, null); // routes a fly.toml app to setupFly, no Cloudflare needed
+  } else {
+    const c = await cfs.get(flow.email);
+    if (!c) return step(flow, "cloudflare", { host: kind });
+    await setFlow(flow, { detail: "hosting your site on Cloudflare Pages" });
+    await setupPages(inst.id, user.token, c);
+    inst = await find(inst.id);
+    // The live domain typed at setup becomes the site's custom domain, as if added on the dashboard.
+    if (flow.domain && inst?.pages?.state === "live" && HOST.test(flow.domain) && !/\.(pages\.dev|sprites\.app|workers\.dev)$/.test(flow.domain)) {
+      await setFlow(flow, { detail: `connecting ${flow.domain}` });
+      await addDomain(inst, c, flow.domain).catch((e) => console.error("domain", inst.id, e.message));
+      // Moving a domain between Pages projects takes it down for about a minute (522). Don't say done before
+      // it serves again: "Bring them over" checks the live page for the old bar and falls back to a password page.
+      await setFlow(flow, { detail: `waiting for ${flow.domain} to come back up` });
+      for (let t = 0; t < 36 && !(await fetch(`https://${flow.domain}/`, { signal: AbortSignal.timeout(5000) }).then((x) => x.ok, () => false)); t++) await new Promise((ok) => setTimeout(ok, 5000));
+    }
+  }
+  inst = await find(flow.sprite);
+  if (inst) await patch(inst.id, { ready: true }); // the dashboard's Bring them over un-grays
+  // After hosting, so its push deploys through the workflow setupPages added.
+  const asked = !!inst && !inst.starter && !inst.tagPath && !inst.previous && (await askForTag(inst));
+  const pages = inst?.pages ?? {}, fly = inst?.fly ?? {}, host = inst?.host ?? {};
+  const failed = [pages, fly, host].find((h) => h.state === "error");
+  step(flow, "done", { result: { url: fly.live ?? pages.live ?? host.live ?? inst?.url, pagesError: failed?.error ?? null, tag: inst?.tag, starter: inst?.starter, repo: inst?.repo, tagPath: inst?.tagPath, previous: inst?.previous, asked } });
+}
+
+const flowView = async (f) => f && { step: f.step, detail: f.detail, error: f.error, userCode: f.userCode, verifyUrl: f.verifyUrl, loginUrl: f.loginUrl, result: f.result, detected: f.detected, domain: f.domain, sprite: f.sprite, migrate: f.sprite && (await find(f.sprite))?.migrate?.state };
 
 // ---- Cloudflare Pages (spec #13): project, repo secret + variables, the workflow, then the Sprite's config ----
 const WORKFLOW_PATH = ".github/workflows/agent-keyboard-pages.yml";
@@ -600,6 +626,81 @@ async function setupFly(id, ghToken, app, live) {
     await set({ state: "error", detail: "", error: perms ? "Agent Keyboard needs new GitHub permissions (secrets, variables, workflows). Accept them on GitHub, then try again." : e.message });
   }
 }
+// ---- Kept host (spec 43): the site keeps deploying from its own Netlify / Vercel / GitHub Pages setup ----
+const HOSTS = { netlify: "Netlify", vercel: "Vercel", ghpages: "GitHub Pages", other: "own hosting" };
+/** Where the site deploys today: a key of HOSTS, "pages" (nothing hosts it: an empty repo, or our own Pages workflow), or null (unclear). */
+async function detectHost(ghToken, repo, ref, domain) {
+  const h = domain && (await fetch(`https://${domain}/`, { method: "HEAD", signal: AbortSignal.timeout(8000) }).then((r) => r.headers, () => null));
+  if (h) {
+    if (/netlify/i.test(h.get("server") ?? "") || h.has("x-nf-request-id")) return "netlify";
+    if (h.has("x-vercel-id")) return "vercel";
+    if (/^github\.com$/i.test(h.get("server") ?? "")) return "ghpages";
+  }
+  const root = await gh(ghToken, "GET", `/repos/${repo}/contents/?ref=${encodeURIComponent(ref)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+  if (!root?.length) return "pages"; // empty repo
+  const names = new Set(root.map((f) => f.name));
+  if (names.has("netlify.toml")) return "netlify";
+  if (names.has("vercel.json")) return "vercel";
+  const wfs = await gh(ghToken, "GET", `/repos/${repo}/contents/.github/workflows?ref=${encodeURIComponent(ref)}`).catch(() => []);
+  for (const f of wfs.filter((f) => /\.ya?ml$/.test(f.name))) {
+    if (f.path === WORKFLOW_PATH) return "pages";
+    const t = await ghText(ghToken, repo, f.path, ref).catch(() => "");
+    if (/netlify/i.test(t)) return "netlify";
+    if (/vercel/i.test(t)) return "vercel";
+    if (/actions\/deploy-pages|gh-pages/i.test(t)) return "ghpages";
+  }
+  if (names.has("CNAME") && !h) return "ghpages";
+  return null;
+}
+const PREVIEW = { netlify: /^https:\/\/\{branch\}--[a-z0-9-]{1,63}\.netlify\.app$/, vercel: /^https:\/\/[a-z0-9-]{1,100}-git-\{branch\}-[a-z0-9-]{1,100}\.vercel\.app$/ };
+const hostMemory = (kind, live, url, preview) => `${MANAGED}\n# Hosting\n\nThis site deploys from \`${live}\` through its own ${HOSTS[kind]} setup, usually a minute or two after each push → ${url} (the site's real address: use it in links, metadata and replies). Agent Keyboard didn't set that up: don't add or change deploy workflows or the host's config (netlify.toml, vercel.json, build settings) and don't move the site to another host unless the owner asks.\n\n${
+  preview ? `Sandbox previews: ${preview} (\`{branch}\` = the sandbox branch, \`/\` → \`-\`).`
+  : !PREVIEW[kind] ? "This host has no branch previews, so don't offer sandboxes."
+  : `Sandboxes are off until branch previews are set up. When a change would suit one (or the owner asks), ask them for ${kind === "netlify" ? "the Netlify site name (the <name> in <name>.netlify.app, under Site configuration → Site details) and to turn on branch deploys (Site configuration → Build & deploy → Branches and deploy contexts → Branch deploys: All)" : "the Vercel project name and team (scope) slug, as in <project>-git-<branch>-<scope>.vercel.app on any preview deployment"}. Then turn them on: \`curl -sS -X POST ${BASE}/cloud/host/preview -H "x-ak-feedback: $AK_FEEDBACK_KEY" -H 'Content-Type: application/json' -d '{"preview":"${kind === "netlify" ? "https://{branch}--<name>.netlify.app" : "https://<project>-git-{branch}-<scope>.vercel.app"}"}'\` (keep \`{branch}\` literally). This bar restarts to apply it; your turn resumes after.`}\n`;
+/** Point the Sprite at a host we don't manage: the live branch and domain, sandbox previews if known, the live origin, the agent's memory. */
+async function configureHost(inst, h) {
+  const api = sprites(await mint(open(inst.assertion)));
+  const { out } = await api.exec(inst.id, `. ~/ak.env; printf '%s\\n%s' "$SITES" "$EXTRA_ORIGINS"`, { timeoutMs: 60e3 });
+  const [sitesJson, had = ""] = out.trim().split("\n");
+  const sites = JSON.parse(sitesJson), domain = new URL(h.live).host;
+  Object.assign(sites[0], { branch: h.branch, domain });
+  if (h.preview) sites[0].sandbox = { preview: h.preview }; else delete sites[0].sandbox;
+  const extra = [...new Set([...had.split(",").filter(Boolean), h.live, ...(domain.split(".").length === 2 ? [`https://www.${domain}`] : [])])].join(",");
+  const lines = `SITES=${shq(JSON.stringify(sites))}\nEXTRA_ORIGINS=${shq(extra)}\nAK_LIVE_URL=${shq(h.live)}\n`;
+  await api.exec(inst.id, [
+    `grep -v -e '^SITES=' -e '^EXTRA_ORIGINS=' -e '^AK_LIVE_URL=' ~/ak.env > ~/ak.env.new`,
+    `printf %s ${shq(Buffer.from(lines).toString("base64"))} | base64 -d >> ~/ak.env.new`,
+    `chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env`,
+    `mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md && { grep '^<!-- ak-' ~/.claude/CLAUDE.md || true; } > ~/.ak-keep && printf %s ${shq(Buffer.from(hostMemory(h.kind, h.branch, h.live, h.preview)).toString("base64"))} | base64 -d > ~/.claude/CLAUDE.md && sed 's/^/\\n/' ~/.ak-keep >> ~/.claude/CLAUDE.md`,
+    `sprite-env services restart ak`,
+  ].join(" && "), { timeoutMs: 120e3 });
+}
+// A kept-host site's agent turns sandbox previews on (or off, with "") once the owner gave the Netlify site / Vercel project.
+async function hostPreview(req, res) {
+  const inst = await bySpriteKey(req);
+  if (!inst) return send(res, 401, { error: "unknown instance" });
+  if (inst.host?.state !== "live" || !PREVIEW[inst.host.kind]) return send(res, 400, { error: "Only a site kept on Netlify or Vercel sets its previews here" });
+  let preview;
+  try { preview = String(JSON.parse(await new Promise((ok, no) => { let r = ""; req.on("data", (c) => (r += c).length > 1e3 && no(new Error("too large"))); req.on("end", () => ok(r)); req.on("error", no); })).preview ?? "").trim().toLowerCase(); } catch { return send(res, 400, { error: "JSON body {\"preview\": \"…\"} required" }); }
+  if (preview && !PREVIEW[inst.host.kind].test(preview)) return send(res, 400, { error: inst.host.kind === "netlify" ? "Expected https://{branch}--<site name>.netlify.app" : "Expected https://<project>-git-{branch}-<scope>.vercel.app" });
+  const host = { ...inst.host, preview: preview || null };
+  await patch(inst.id, { host });
+  send(res, 200, { ok: true, preview: host.preview, note: "This bar restarts now to apply it." });
+  configureHost(inst, host).catch((e) => console.error("host preview", inst.id, e.message));
+}
+async function setupHost(id, ghToken, kind, domain) {
+  try {
+    const inst = await find(id), branch = (await getRepo(ghToken, inst.repo)).default_branch || "main";
+    const host = { kind, branch, live: `https://${domain}`, preview: null };
+    await patch(id, { host: { ...host, state: "setting up" } });
+    await configureHost(inst, host);
+    await patch(id, { host: { ...host, state: "live" } });
+  } catch (e) {
+    console.error("host", id, e.message);
+    await patch(id, (i) => ({ host: { ...i.host, kind, state: "error", error: e.message } }));
+  }
+}
+
 // The repo's FLY_API_TOKEN is the user's own Fly token, which lasts 24 h: put a fresh one there every 6 h.
 every("fly-token", 6 * 3600e3, async () => {
   for (const inst of (await load("data->fly->>state=eq.live")).filter((i) => i.fly.ours)) {
@@ -969,6 +1070,7 @@ async function act(inst, action, s, b) {
 // The page the bar lives on: the custom domain or Pages, the Sprite, or the owner's own host.
 function siteUrl(inst) {
   if (inst.fly?.state === "live") return inst.fly.live;
+  if (inst.host?.live) return inst.host.live;
   const pg = inst.pages?.state === "live" && inst.pages;
   return pg ? (inst.customDomain?.status === "active" ? `https://${inst.customDomain.host}` : pg.live) : inst.starter ? inst.url : `https://${inst.domain}`;
 }
@@ -1074,6 +1176,12 @@ async function runImport(inst, auth) {
     const r = JSON.parse(lines.join("\n") || "{}");
     if (code !== 200) throw new Error(r.error ?? `import answered ${code}`);
     r.applied = await applyMoved(api, inst.id, r).catch((e) => (console.error("import apply", inst.id, e.message), null));
+    // A kept host's imported preview pattern (spec 43): into its record and the agent's memory too.
+    const hi = await find(inst.id);
+    if (r.applied?.preview && hi?.host?.state === "live" && PREVIEW[hi.host.kind]?.test(r.applied.preview)) {
+      const host = { ...hi.host, preview: r.applied.preview };
+      await configureHost(hi, host).then(() => patch(inst.id, { host }), (e) => console.error("import host", inst.id, e.message));
+    }
     const swapped = await swapBar(inst.id);
     const report = importReport(r, inst.previous.origin) + (swapped.path ? " The bar on your site now points here; your host redeploys in a minute." : swapped.asked ? " Your site's agent is switching the bar on your site over to this one now; your host redeploys a minute or two after it pushes." : "");
     await patch(inst.id, { migrate: { state: "done", result: r, report, at: new Date().toISOString() } });
@@ -1480,7 +1588,6 @@ const routes = {
   "POST /cloud/start": async (q, req, res, s, b) => {
     const u = s && (await ghUser(s.login));
     if (!u) return send(res, 401, { error: "Sign in with GitHub again" });
-    if (!(await cfs.get(s.email))) return send(res, 400, { error: "Connect Cloudflare first" });
     const f = await flows.get(s.email);
     if (f && !["error", "done", "ready"].includes(f.step)) return send(res, 200, await flowView(f));
     // A repo by that name already (an earlier try, say): ask whether to use it instead of failing mid-setup. Before the
@@ -1513,6 +1620,19 @@ const routes = {
     await step(flow, "fly", { detail: "registering with Fly" });
     runFly(flow);
     send(res, 200, await flowView(flow));
+  },
+  // Spec 43: where the site is hosted, when detection couldn't tell (or a kept host needs its live domain).
+  "POST /cloud/start/host": async (q, req, res, s, b) => {
+    const f = s && (await flows.get(s.email));
+    if (!f || f.step !== "host") return send(res, 409, { error: "No hosting question is waiting" });
+    const kind = String(b.kind ?? "");
+    if (!HOSTS[kind] && kind !== "pages") return send(res, 400, { error: "Pick where your site is hosted" });
+    const domain = String(b.domain ?? "").trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase() || f.domain;
+    if (HOSTS[kind] && !(domain && HOST.test(domain))) return send(res, 400, { error: "Enter the address your site is live at, like example.com" });
+    await setFlow(f, { host: kind, domain });
+    await step(f, "install", { detail: "setting up hosting" });
+    hostSite(f).catch((e) => step(f, "error", { error: e.message }));
+    send(res, 200, await flowView(f));
   },
   "GET /cloud/start": async (q, req, res, s) => send(res, 200, (s && (await flowView(await flows.get(s.email)))) ?? { step: null }),
   // The flow may have started on another instance: it continues here, from its saved state.
@@ -1556,10 +1676,13 @@ const routes = {
     const a = await verify(token);
     const c = await cfs.put(s.email, { token: seal(token), ...a });
     notify(s.email);
-    const gu = await ghUser(s.login), list = await mine(s.email);
+    const gu = await ghUser(s.login), list = await mine(s.email), f = await flows.get(s.email);
+    // A setup waiting for Cloudflare (spec 43: asked only when we host the site) carries on.
+    const waiting = f?.step === "cloudflare" ? f.sprite : null;
+    if (waiting) { await step(f, "install", { detail: "hosting your site on Cloudflare Pages" }); hostSite(f).catch((e) => step(f, "error", { error: e.message })); }
     // Sites already on Pages get the new token; the rest set up Pages (and get it even if that fails).
     for (const i of list.filter((i) => i.pages?.state === "live")) cfOnSprite(i, c).catch((e) => console.error("cloudflare", i.id, e.message));
-    if (gu) for (const i of list.filter((i) => !i.fly && !["live", "setting up"].includes(i.pages?.state))) {
+    if (gu) for (const i of list.filter((i) => !i.fly && !i.host && i.id !== waiting && !["live", "setting up"].includes(i.pages?.state))) {
       await patch(i.id, (c) => ({ pages: { ...c.pages, state: "setting up", detail: "starting", error: null, permsUrl: null } }));
       setupPages(i.id, gu.token, c);
     }
@@ -1857,6 +1980,11 @@ async function dispatch(req, res, u, s, b) {
       if (m[2] === "pages") {
         const gu = await ghUser(s.login), c = await cfs.get(s.email);
         if (!gu) return send(res, 401, { error: "Sign in with GitHub again" });
+        if (inst.host?.live) { // spec 43: retry the kept host's setup (moving it to Pages is by hand)
+          if (inst.host.state === "setting up") return send(res, 409, { error: "Already setting up" });
+          setupHost(inst.id, gu.token, inst.host.kind, new URL(inst.host.live).host);
+          return send(res, 200, { ok: true });
+        }
         if (!c && !inst.fly) return send(res, 400, { error: "Connect Cloudflare first" });
         if (inst.pages?.state === "setting up" || inst.fly?.state === "setting up") return send(res, 409, { error: "Already setting up" });
         await patch(inst.id, (c) => (c.fly ? { fly: { ...c.fly, state: "setting up", detail: "starting", error: null } } : { pages: { ...c.pages, state: "setting up", detail: "starting", error: null, permsUrl: null } }));
@@ -1889,6 +2017,7 @@ createServer(async (req, res) => {
     if (req.method === "POST" && u.pathname === "/cloud/feedback-reply") return await feedbackReply(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/news") return await news(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/handoff") return await sandboxHandoff(req, res);
+    if (req.method === "POST" && u.pathname === "/cloud/host/preview") return await hostPreview(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/team-check") return await teamCheck(req, res);
     await dispatch(req, res, u, s, req.method === "POST" ? await body(req) : null);
   } catch (e) {
