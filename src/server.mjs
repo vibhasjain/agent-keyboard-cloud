@@ -1738,11 +1738,11 @@ async function dispatch(req, res, u, s, b) {
         let to;
         if (m[2] === "transfer") {
           if (!/^[a-z\d](?:[a-z\d-]{0,38})$/i.test(owner)) return send(res, 400, { error: "Type the GitHub account or organisation to move it to" });
-          if (owner.toLowerCase() === from.split("/")[0].toLowerCase()) return send(res, 400, { error: `${from} is already under ${owner}` });
           await fresh(inst.login);
           const gu = await ghUser(inst.login);
           if (!gu) return send(res, 400, { error: "Your GitHub sign-in expired. Sign in again at agentkeyboard.com/dashboard, then try again." });
-          to = await transferRepo(gu.token, from, owner).catch((e) => Promise.reject([403, 404, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to move ${from} to ${owner} (${e.message.replace(/^github [^:]+: /, "")}). You must be able to create repos in ${owner}, and it can't already have a repo named ${from.split("/")[1]}. Or transfer it on GitHub (Settings → General → Transfer ownership), then tell us.`), { code: 400 }) : e));
+          // Already there: nothing moves, but SITES is rewritten and the bar restarted (repairs a half-finished move).
+          to = owner.toLowerCase() === from.split("/")[0].toLowerCase() ? from : await transferRepo(gu.token, from, owner).catch((e) => Promise.reject([403, 404, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to move ${from} to ${owner} (${e.message.replace(/^github [^:]+: /, "")}). You must be able to create repos in ${owner}, and it can't already have a repo named ${from.split("/")[1]}. Or transfer it on GitHub (Settings → General → Transfer ownership), then tell us.`), { code: 400 }) : e));
         } else {
           if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) return send(res, 400, { error: "Type a repo name: letters, digits, - _ and . only" });
           to = await renameRepo(from, name).catch((e) => Promise.reject(e.status === 422 ? Object.assign(new Error(`${from.split("/")[0]} already has a repo named ${name}`), { code: 400 }) : e.status === 403 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't rename ${from}. Rename it on GitHub (Settings → General), then tell us the new name.`), { code: 400 }) : e));
