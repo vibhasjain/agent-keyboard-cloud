@@ -120,6 +120,12 @@ export async function transferRepo(token, fullName, owner) {
   await gh(token, "POST", `/repos/${fullName}/transfer`, { new_owner: owner });
   return `${owner}/${fullName.split("/")[1]}`;
 }
+/** Are deploy keys switched off for the repo (an org policy; the site's agent pushes with one)? GitHub hides the setting,
+ *  so this adds an empty key: nothing is saved, but the 422 says "Deploy keys are disabled" when they are. */
+export async function deployKeysOff(fullName) {
+  const e = await gh(await repoToken(fullName), "POST", `/repos/${fullName}/keys`, { title: "probe", key: "" }).then(() => null, (e) => e);
+  return /deploy keys are disabled/i.test(e?.message ?? "");
+}
 /** A public GitHub user by login: { id, login }, or null. */
 export const githubUser = (login) => gh(null, "GET", `/users/${encodeURIComponent(login)}`).then((u) => ({ id: u.id, login: u.login }), (e) => (e.status === 404 ? null : Promise.reject(e)));
 /** May `login` push to the repo? true for write, maintain or admin. */

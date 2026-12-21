@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
 import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
-import { addCollaborator, appReady, renameRepo, transferRepo, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
+import { addCollaborator, appReady, renameRepo, transferRepo, deployKeysOff, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
@@ -1753,7 +1753,8 @@ async function dispatch(req, res, u, s, b) {
         await sprites(await mint(open(inst.assertion))).exec(inst.id, `node -e ${shq(`const f=process.env.HOME+"/ak.env",fs=require("fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(new RegExp(${JSON.stringify(re)},"gi"),"github.com$1"+${JSON.stringify(to)}))`)} && sprite-env services restart ak`, { timeoutMs: 60e3 })
           .catch((e) => console.error("rename sprite", inst.id, e.message));
         console.log(m[2], inst.id, from, "→", to);
-        return send(res, 200, { repo: to });
+        const keysOff = m[2] === "transfer" && (await deployKeysOff(to).catch(() => false));
+        return send(res, 200, { repo: to, ...(keysOff && { deployKeysOff: `https://github.com/organizations/${owner}/settings/member_privileges` }) });
       }
       if (m[2] === "mcp") {
         await siteMcp(inst, b?.talk === true, b?.manage === true);
