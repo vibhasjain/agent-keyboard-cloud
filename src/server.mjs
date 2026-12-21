@@ -1196,7 +1196,8 @@ async function runImport(inst, auth) {
  *  only when it has none yet (Connect Cloudflare sets its own later). Returns what it applied. */
 async function applyMoved(api, id, r) {
   const origins = (r.origins ?? []).filter((o) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o));
-  if (!origins.length && !r.sandboxPreview && r.sessionScope !== "page") return null;
+  const br = typeof r.branch === "string" && /^[\w./-]{1,100}$/.test(r.branch) && !r.branch.includes("..") ? r.branch : null;
+  if (!origins.length && !r.sandboxPreview && r.sessionScope !== "page" && !br) return null;
   const { out } = await api.exec(id, `. ~/ak.env; printf '%s\\n%s' "$SITES" "$EXTRA_ORIGINS"`, { timeoutMs: 60e3 });
   const [sitesJson, had = ""] = out.trim().split("\n");
   const sites = JSON.parse(sitesJson), was = had.split(",").filter(Boolean);
@@ -1204,8 +1205,10 @@ async function applyMoved(api, id, r) {
   if (preview) sites[0].sandbox = { preview };
   const pages = r.sessionScope === "page" && sites[0].sessionScope !== "page";
   if (pages) sites[0].sessionScope = "page";
+  const branch = br && br !== sites[0].branch ? br : null; // the old site deployed from another branch (cv-jobs: "cloud")
+  if (branch) sites[0].branch = branch;
   const added = origins.filter((o) => !was.includes(o));
-  if (!added.length && !preview && !pages) return null;
+  if (!added.length && !preview && !pages && !branch) return null;
   const lines = `SITES=${shq(JSON.stringify(sites))}\nEXTRA_ORIGINS=${shq([...was, ...added].join(","))}\n`;
   await api.exec(id, [
     `grep -v -e '^SITES=' -e '^EXTRA_ORIGINS=' ~/ak.env > ~/ak.env.new`,
@@ -1213,7 +1216,7 @@ async function applyMoved(api, id, r) {
     `chmod 600 ~/ak.env.new && mv ~/ak.env.new ~/ak.env`,
     `sprite-env services restart ak`,
   ].join(" && "), { timeoutMs: 120e3 });
-  return { origins: added, preview, pages };
+  return { origins: added, preview, pages, branch };
 }
 /** What came over, in a sentence (the popup, the dashboard and the MCP say the same). */
 function importReport(r, origin) {
@@ -1225,6 +1228,7 @@ function importReport(r, origin) {
     (a?.origins?.length ? ` The bar now also works on ${a.origins.map((o) => o.replace(/^https:\/\//, "")).join(", ")}.` : "") +
     (a?.preview ? ` Sandboxes preview at ${a.preview}.` : "") +
     (a?.pages ? " Each page keeps its own conversation, as before." : "") +
+    (a?.branch ? ` The agent pushes to "${a.branch}", as before.` : "") +
     (r.envNames?.length ? ` Paste these values again by asking the bar: ${r.envNames.join(", ")}.` : "");
 }
 const page = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/cloud/cloud.css"></head><body><div class="wrap"><main class="card">${inner}</main></div></body></html>`;
