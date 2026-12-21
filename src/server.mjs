@@ -1748,9 +1748,9 @@ async function dispatch(req, res, u, s, b) {
           to = await renameRepo(from, name).catch((e) => Promise.reject(e.status === 422 ? Object.assign(new Error(`${from.split("/")[0]} already has a repo named ${name}`), { code: 400 }) : e.status === 403 ? Object.assign(new Error(`Agent Keyboard's GitHub app can't rename ${from}. Rename it on GitHub (Settings → General), then tell us the new name.`), { code: 400 }) : e));
         }
         await patch(inst.id, { repo: to });
-        // The Sprite's SITES still names the old repo: GitHub redirects it, but a new repo taking the old name would end that.
+        // The Sprite's SITES still names the old repo, and its deploy key can't follow GitHub's redirect: rewrite it and restart the bar (it reads SITES at boot).
         const re = `github\\.com([/:])${from.replace(/[.]/g, "\\.")}(?=\\.git|\")`;
-        await sprites(await mint(open(inst.assertion))).exec(inst.id, `node -e ${shq(`const f=process.env.HOME+"/ak.env",fs=require("fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(new RegExp(${JSON.stringify(re)},"gi"),"github.com$1"+${JSON.stringify(to)}))`)}`, { timeoutMs: 60e3 })
+        await sprites(await mint(open(inst.assertion))).exec(inst.id, `node -e ${shq(`const f=process.env.HOME+"/ak.env",fs=require("fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(new RegExp(${JSON.stringify(re)},"gi"),"github.com$1"+${JSON.stringify(to)}))`)} && sprite-env services restart ak`, { timeoutMs: 60e3 })
           .catch((e) => console.error("rename sprite", inst.id, e.message));
         console.log(m[2], inst.id, from, "→", to);
         return send(res, 200, { repo: to });
