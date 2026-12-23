@@ -22,13 +22,17 @@
 <body>
 <main class="wrap">
   <div class="top"><a class="brand" href="https://agentkeyboard.com"><img src="https://agentkeyboard.com/typewriter-mark.png" alt=""><b>Agent Keyboard</b></a><span id="who"></span></div>
+  <a class="back" id="back" href="/dashboard" hidden>‹ Your sites</a>
   <div class="headrow"><h1>Your sites</h1><span id="acts"></span></div>
-  <div id="app" aria-live="polite"><p>Loading…</p></div>
+  <p id="note" role="status"></p>
   <div id="clslot" aria-live="polite"></div>
-  <p class="small">Prefer your own agent? Add our MCP server, <code>https://agentkeyboard.com/mcp</code>, to Claude, ChatGPT or any agent that supports MCP, and it can set up and manage your sites for you. <a href="/connect">How to connect it</a></p>
+  <div id="app"><p>Loading…</p></div>
 </main>
 <script>
-const $app = document.getElementById("app");
+const $app = document.getElementById("app"), $h1 = document.querySelector("h1");
+// One file, three pages (spec 47): /dashboard (your sites), /settings (the account), /settings?site=<id> (one site).
+const view = () => (!location.pathname.startsWith("/settings") ? "sites" : new URLSearchParams(location.search).get("site") ? "site" : "account");
+if (view() !== "sites") { $h1.textContent = "Settings"; document.title = "Settings · Agent Keyboard"; document.getElementById("back").hidden = false; }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 // Our own confirm/alert: the browser's own popups grow a "stop this page's dialogs" checkbox after a few, unlabeled in some browsers.
 const ask = (msg, alertOnly) => new Promise((ok) => {
@@ -47,6 +51,13 @@ const api = async (path, body) => {
   if (!r.ok) throw new Error(d.error || "Something went wrong (" + r.status + ")");
   return d;
 };
+// A settings group's rows: a switch with its explanation in view, a tap that acts, and one that opens to more.
+const text = (title, sub, id) => `<span><b${id ? ` id="${id}"` : ""}>${title}</b>${sub ? `<small${id ? ` id="${id}-d"` : ""}>${sub}</small>` : ""}</span>`;
+const toggle = (a, title, sub, on, attrs = "") => `<label class="r">${text(title, sub, `t-${a}`)}<button type="button" class="switch" role="switch" aria-checked="${!!on}" aria-labelledby="t-${a}" aria-describedby="t-${a}-d" data-a="${a}"${attrs}></button></label>`;
+const more = (key, title, sub, body) => `<details data-k="${esc(key)}"${opened.has(key) ? " open" : ""}><summary class="r">${text(title, sub)}</summary><div class="in">${body}</div></details>`;
+const group = (title, rows) => `<h2 class="gh">${title}</h2><div class="g">${rows}</div>`;
+const opened = new Set(); // rows left open, kept across re-renders
+document.addEventListener("toggle", (e) => { const k = e.target.dataset?.k; if (k && e.target.isConnected) opened[e.target.open ? "add" : "delete"](k); }, true);
 const LABEL = { restart: "Restarting…", update: "Updating… (about a minute)", delete: "Deleting…", tag: "Adding…", pages: "Starting…", "domain-remove": "Removing…", "email-remove": "Removing…", email: "Starting…", "import-skip": "Saving…" };
 // Spec 19: the site had an older bar. Offer to bring its notes and memory over (the old instance asks its owner to sign in once).
 const moved = (i) => {
@@ -65,7 +76,7 @@ let timer;
 
 // Teammates: people who can sign in to this site's bar. Inviting returns a single-use join link to send them.
 const TEAM_STATE = { invited: "invited, hasn't joined yet", "waiting on GitHub": "waiting to accept GitHub's invite", "lost access": "lost write access on GitHub, so no bar. Invite again to restore", active: "" };
-const team = (i) => `<form class="team"><label for="tm-${esc(i.id)}">Teammates</label>${(i.team ?? []).map((t) => `<div class="meta"><img src="https://github.com/${esc(t.login)}.png?size=40" alt="" width="20" height="20" style="border-radius:50%;vertical-align:middle"> @${esc(t.login)}${TEAM_STATE[t.state] ? ` <span class="small">· ${esc(TEAM_STATE[t.state])}</span>` : ""} <select class="role" data-review="${esc(t.login)}" aria-label="What @${esc(t.login)} can do" title="Changes need approval: their changes are built in a sandbox that you or a teammate who can publish approves"><option value="">Can publish</option><option value="1"${t.review ? " selected" : ""}>Changes need approval</option></select> <button type="button" class="icon" data-login="${esc(t.login)}" title="Remove @${esc(t.login)}" aria-label="Remove @${esc(t.login)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg></button></div>`).join("")}<div class="row"><input id="tm-${esc(i.id)}" type="text" placeholder="GitHub username" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="tmw-${esc(i.id)}"><button class="btn ghost">Invite</button></div><p class="small" id="tmw-${esc(i.id)}">Inviting adds them to ${esc(i.repo)} on GitHub with write access: they can create, push to and delete branches, push to the main branch and merge pull requests there, with or without the bar.</p></form>`;
+const team = (i) => `<form class="team">${(i.team ?? []).map((t) => `<div class="meta"><img src="https://github.com/${esc(t.login)}.png?size=40" alt="" width="20" height="20" style="border-radius:50%;vertical-align:middle"> @${esc(t.login)}${TEAM_STATE[t.state] ? ` <span class="small">· ${esc(TEAM_STATE[t.state])}</span>` : ""} <span class="ctl"><select class="role" data-review="${esc(t.login)}" aria-label="What @${esc(t.login)} can do"><option value="">Can publish</option><option value="1"${t.review ? " selected" : ""}>Changes need approval</option></select> <button type="button" class="icon" data-login="${esc(t.login)}" title="Remove @${esc(t.login)}" aria-label="Remove @${esc(t.login)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg></button></span></div>`).join("")}${i.team?.length ? `<p class="small">“Changes need approval” builds their changes in a sandbox, for you or a teammate who can publish to approve.</p>` : ""}<label for="tm-${esc(i.id)}">Invite a teammate</label><div class="row"><input id="tm-${esc(i.id)}" type="text" placeholder="GitHub username" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="tmw-${esc(i.id)}"><button class="btn ghost">Invite</button></div><p class="small" id="tmw-${esc(i.id)}">Inviting adds them to ${esc(i.repo)} on GitHub with write access: they can create, push to and delete branches, push to the main branch and merge pull requests there, with or without the bar.</p></form>`;
 
 // Cloudflare Pages hosting (spec #13): where the site is served, its previews and sandboxes.
 const HOSTS = { netlify: "Netlify", vercel: "Vercel", ghpages: "GitHub Pages", other: "its own host" };
@@ -78,14 +89,13 @@ function hosting(i, me) {
   if (p.state === "live") return domain(i);
   if (p.state === "setting up") return `<div class="meta">Cloudflare Pages: ${esc(p.detail || "setting up")}…</div>`;
   const err = p.state === "error" ? `<p class="err">${esc(p.error)}</p>${p.permsUrl ? `<div class="row"><a class="btn ghost" href="${esc(p.permsUrl)}" target="_blank" rel="noopener">Review permissions on GitHub</a></div>` : ""}` : "";
-  return me.cloudflare ? `${err}<div class="meta">Not on Cloudflare Pages yet.</div>` : "";
+  return me.cloudflare ? err : "";
 }
-// Icons for Restart, the account menu and the header action.
+// Icons for the account menu and the header action.
 const ico = (d) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
-  restart: ico('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'),
   add: ico('<path d="M12 5v14M5 12h14"/>'),
-  del: ico('<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'),
+  gear: ico('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
   out: ico('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>'),
 };
 // The disconnect icon that removes a custom domain.
@@ -96,8 +106,7 @@ function domain(i) {
   if (!d) return `<form class="dom"><label for="dom-${esc(i.id)}">Your domain (optional)</label><div class="row"><input id="dom-${esc(i.id)}" placeholder="www.example.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="btn ghost">Add domain</button></div></form>`;
   const rm = unlink(d.host);
   const err = d.error ? `<p class="err">${esc(d.error)}</p>` : "";
-  // Active: the "site" link above shows it, with this icon; staged sites link the preview there instead.
-  if (d.status === "active") return err;
+  if (d.status === "active") return `<div class="r">${text(esc(d.host), "Connected")}<button type="button" class="btn ghost" data-a="domain-remove">Disconnect<span class="sr"> ${esc(d.host)}</span></button></div>${err && `<div class="in">${err}</div>`}`;
   let how;
   if (d.zone?.status === "active") how = `We pointed ${esc(d.host)} at your Pages site in your Cloudflare DNS. Cloudflare is issuing its certificate, usually a few minutes.`;
   else if (d.zone) how = `${esc(d.host)} is in your Cloudflare account but not active yet. At your registrar, set its nameservers to <b>${d.zone.ns.map(esc).join("</b> and <b>")}</b>. That can take a few hours to take effect.`;
@@ -105,7 +114,7 @@ function domain(i) {
   else how = `At your DNS provider, add this record:</div><pre>CNAME  ${esc(d.host)}  →  ${esc(sub)}</pre><div class="meta">${d.now === sub ? "✓ Found it." : `✗ Not there yet${d.now ? ` (it points to ${esc(d.now)})` : ""}.`} Then Cloudflare issues the certificate.`;
   return `<div class="meta"><b>${esc(d.host)}</b> ${rm} · ${how} We check every 30 seconds.</div>${err}`;
 }
-// Email from the site's own domain (spec #17): a switch in Advanced once the custom domain is active, its status under it.
+// Email from the site's own domain (spec #17): a switch in the site's settings once the custom domain is active, its status under it.
 // Resend is connected once for every site (like Cloudflare): turning the first one on shows the guided steps.
 function mail(i, me) {
   const m = i.mail, host = i.customDomain?.host.replace(/^www\./, "") ?? m.domain;
@@ -114,7 +123,7 @@ function mail(i, me) {
     : m.status === "active" ? `<div class="meta">Sending from <b>${esc(m.from)}</b> ✓</div>`
     : m.status === "verifying" ? `<div class="meta">Resend is verifying <b>${esc(m.domain)}</b>. ${m.records ? `Add these records at your DNS provider:</div><pre>${m.records.map((r) => `${esc(r.type)}  ${esc(r.name)}  ${r.priority != null ? `${esc(r.priority)} ` : ""}${esc(r.content)}`).join("\n")}</pre><div class="meta">` : "We added its DNS records in Cloudflare; this usually takes a few minutes. "}Emails send from <b>${esc(m.from)}</b> once it's verified.</div>`
     : `<p class="err">${keyLink(m.error)}</p>`;
-  return `<div class="meta"><label class="auto perm" title="The bar emails teammates you @mention, and this site's agent can send email for the site (a contact form, say).">Allow it to send email from ${esc(host)}<button class="switch" role="switch" aria-checked="${!!m && m.status !== "error"}" data-a="email-toggle" data-set="${!!m}"${m?.status === "setting up" ? " disabled" : ""}></button></label></div>${status}<div class="rsslot"></div>`;
+  return `${toggle("email-toggle", `Send email from ${esc(host)}`, "The bar emails teammates you @mention, and this site's agent can send email for the site (a contact form, say).", m && m.status !== "error", ` data-set="${!!m}"${m?.status === "setting up" ? " disabled" : ""}`)}<div class="in">${status}<div class="rsslot"></div></div>`;
 }
 const usd = (micro) => (Math.max(0, micro) / 1e6).toFixed(2);
 // Resend's key errors name resend.com/api-keys: make it a link.
@@ -128,16 +137,16 @@ function rsForm(id) {
     <p class="small">Connect once for all your sites. We keep the key encrypted to add each site's domain and its DNS records; each site only gets a key that can send from its own domain. Revoke it any time on Resend.</p>`;
 }
 function cfForm(me) {
-  return `<div class="card" id="cf"><h2>Connect Cloudflare</h2>${me.cloudflare ? "" : `<p>Your sites are hosted on Cloudflare Pages in your own account: fast, a preview for every change, sandboxes, and your own domain. Connect it once for all of them.</p>`}
+  return `${me.cloudflare ? "" : `<p>Your sites are hosted on Cloudflare Pages in your own account: fast, a preview for every change, sandboxes, and your own domain. Connect it once for all of them.</p>`}
     <p>1. Open Cloudflare's token page, already filled in for Agent Keyboard (Pages and DNS on your account). New to Cloudflare? Sign up there first; it's free.</p>
     <div class="row"><a class="btn ghost" href="${esc(me.cloudflareTokenUrl)}" target="_blank" rel="noopener">Open Cloudflare</a></div>
     <p>2. Scroll down, click <b>Continue to summary</b>, then <b>Create token</b>. Copy the token and paste it here.</p>
     <form id="cff"><label for="cft">Cloudflare token</label><input id="cft" type="password" autocomplete="off" spellcheck="false" required>
-    <div class="row"><button class="btn">Connect</button>${me.cloudflare ? `<button class="btn ghost" type="button" id="cfx">Cancel</button>` : ""}</div></form>
-    <p class="small">Your token goes into your repo's GitHub Actions secrets, where the deploy workflow uses it, and is kept encrypted here to set up your other sites. Revoke it any time on Cloudflare's token page.</p></div>`;
+    <div class="row"><button class="btn">Connect</button></div></form>
+    <p class="small">Your token goes into your repo's GitHub Actions secrets, where the deploy workflow uses it, and is kept encrypted here to set up your other sites. Revoke it any time on Cloudflare's token page.</p>`;
 }
 
-// Reconnect Claude: its own slot outside #app (re-renders would wipe it); polls the server's background switch.
+// Reconnect Claude (Settings): its own slot outside #app (re-renders would wipe it); polls the server's background switch.
 let clTimer;
 async function claudeSwitch(start) {
   clearTimeout(clTimer);
@@ -171,12 +180,11 @@ const day = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day
 async function aiRows() {
   const slot = document.getElementById("aislot");
   let ais;
-  try { ({ ais } = await api("ais")); } catch (e) { slot.innerHTML = `<p class="small acct err">Connected AIs: ${esc(e.message)}</p>`; return; }
-  if (!ais.length) return void (slot.innerHTML = `<p class="small acct">No AIs connected<span><a href="/connect">Connect one</a></span></p>`);
-  slot.innerHTML = `<h2 class="small acct" id="aih">Connected AIs</h2><ul class="ais" aria-labelledby="aih">${ais.map((a) => {
+  try { ({ ais } = await api("ais")); } catch (e) { slot.innerHTML = `<div class="r"><p class="err">${esc(e.message)}</p></div>`; return; }
+  slot.innerHTML = ais.map((a) => {
     const where = ["localhost", "127.0.0.1", "[::1]"].includes(a.host) ? "on a computer" : a.host, name = a.name || (where === "on a computer" ? "An app on a computer" : where) || "Unnamed app";
-    return `<li class="small acct"><span><b>${esc(name)}</b>${a.name && where ? ` (${esc(where)})` : ""} · connected ${day(a.created)} · ${a.used ? `used ${ago(a.used)}` : "not used yet"}</span><button type="button" class="link" data-ai="${esc(a.id)}" data-name="${esc(name)}" aria-label="Disconnect ${esc(name)}">Disconnect</button></li>`;
-  }).join("")}</ul>`;
+    return more(`ai-${a.id}`, esc(name), a.used ? `Used ${ago(a.used)}` : "Not used yet", `<p class="small">${where ? `Signed in from ${where === "on a computer" ? "an app on a computer" : `<b>${esc(where)}</b>`}. ` : ""}Connected ${day(a.created)}.</p><button type="button" class="btn ghost" data-ai="${esc(a.id)}" data-name="${esc(name)}">Disconnect<span class="sr"> ${esc(name)}</span></button>`);
+  }).join("");
   slot.querySelectorAll("[data-ai]").forEach((x) => (x.onclick = async () => {
     if (!await ask(`Disconnect ${x.dataset.name}? It loses access to all your sites right away. Changes it already asked for will still finish. To use it again, connect it from ${x.dataset.name}.`)) return;
     try { await api("ais/remove", { id: x.dataset.ai }); } catch (err) { say(err.message); }
@@ -184,47 +192,103 @@ async function aiRows() {
   }));
 }
 
+// The card's title is the site's address: the custom domain once active, else Pages, else the repo's own domain.
+const hostOf = (i) => (i.fly?.state === "live" ? i.fly.live : i.host?.live ? i.host.live : i.pages?.state === "live" ? (i.customDomain?.status === "active" ? i.customDomain.host : i.pages.live) : i.starter ? i.url : i.domain).replace("https://", "");
+const down = (i) => !["running", "warm", "cold", "checking", "reconnect Fly"].includes(i.status);
+const tagless = (i) => !(i.starter || i.tagPath || held(i) || i.asking); // the bar isn't on the site yet
+// One plain status per site: [dot, words].
+function state(i) {
+  const w = i.host ?? i.fly ?? i.pages ?? {}, d = i.customDomain;
+  if (i.status === "reconnect Fly" || down(i) || w.state === "error" || d?.error || i.mail?.status === "error" || i.migrate?.state === "error") return ["bad", "Needs attention"];
+  if (w.state === "setting up" || i.asking || settingUp(i) || i.migrate?.state === "running") return ["am", "Setting up…"];
+  if (held(i)) return ["am", "Waiting for your choice"];
+  if (w.state !== "live") return ["am", i.fly ? "Not deployed yet" : "Not on Cloudflare Pages yet"];
+  if (tagless(i)) return ["am", "The bar isn't on it yet"];
+  if (d && d.status !== "active") return ["am", "Waiting for your domain"];
+  return ["on", "Live"];
+}
+const status = (i) => { const [dot, words] = state(i); return `<span class="dot ${dot}"></span>${words}`; };
+// What's unfinished or broken, with its fix: on the site's card, and at the top of its settings.
+const todo = (i, me) => {
+  const w = i.host ?? i.fly ?? i.pages ?? {};
+  const act = (a, label) => `<button class="btn ghost" data-a="${a}">${label}</button>`;
+  const btns = (down(i) ? act("restart", "Restart") : "")
+    + (i.host ? (i.host.state === "error" ? act("pages", "Retry hosting setup") : "") : i.fly ? (["error", "available"].includes(i.fly.state) ? act("pages", i.fly.state === "error" ? "Retry Fly setup" : "Deploy to Fly") : "") : !me.cloudflare || ["live", "setting up"].includes(w.state) ? "" : act("pages", w.state === "error" ? "Retry Cloudflare Pages" : "Host on Cloudflare Pages"))
+    + (tagless(i) ? act("tag", "Add the tag for me") : "");
+  return (i.status === "reconnect Fly" ? `<p class="err">Our access to your Fly account expired or was revoked. <a href="/start?reconnect=fly">Reconnect Fly</a></p>` : "")
+    + (down(i) ? `<p class="err">Its server on Fly says “${esc(i.status)}”. Restarting it usually helps.</p>` : "")
+    + (w.state === "live" ? "" : hosting(i, me))
+    + (i.asking ? `<div class="meta">Your site's agent is adding the bar to your site: it picks the right file for how the site is built, then pushes. Your host redeploys a minute or two later.</div>` : tagless(i) ? `<div class="meta">Add this tag to your site's pages, or let us do it: we commit it to your index.html, or your site's agent adds it where it belongs.</div><pre>${esc(i.tag)}</pre>` : "")
+    + (i.migrate?.state === "skipped" ? "" : moved(i))
+    + (btns && `<div class="row">${btns}</div>`);
+};
+const settingsUrl = (i) => `/settings?site=${encodeURIComponent(i.id)}`;
+const card = (i, me) => {
+  // Fixed on the site's settings page, so the card only says what's wrong.
+  const errs = [i.customDomain?.error, i.mail?.status === "error" && `Email: ${i.mail.error}`].filter(Boolean).map((e) => `<p class="err">${keyLink(e)}</p>`).join(""), t = todo(i, me) + errs;
+  return `<div class="card inst" data-id="${esc(i.id)}"><div class="head"><div><h2><a href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener">${esc(hostOf(i))}</a></h2><small>${status(i)}</small></div><a class="btn ghost" href="${settingsUrl(i)}">Settings<span class="sr"> for ${esc(hostOf(i))}</span></a></div>${t ? `<div class="todo">${t}</div>` : ""}</div>`;
+};
+// A site's settings page.
+function site(i, me, latest) {
+  const behind = latest && i.version !== latest, t = todo(i, me), w = i.host ?? i.fly ?? i.pages ?? {};
+  const live = w.state === "live";
+  return `<div class="inst" data-id="${esc(i.id)}">
+    <div class="head sub"><small>${status(i)} · <a href="https://github.com/${esc(i.repo)}" target="_blank" rel="noopener">${esc(i.repo)}</a></small><a class="btn" href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener">Open site</a></div>
+    ${t ? `<div class="card">${t}</div>` : ""}
+    ${live ? `<h2 class="gh">${i.pages?.state === "live" && !i.host && !i.fly ? "Domain" : "Hosting"}</h2><div class="g">${i.customDomain?.status === "active" && !i.host && !i.fly ? hosting(i, me) : `<div class="in">${hosting(i, me)}</div>`}</div>` : ""}
+    <h2 class="gh">Teammates</h2><div class="g"><div class="in">${team(i)}</div></div>
+    ${group("What this site's agent can do", toggle("mcp-talk", "Talk with your other sites' agents", "It can read their conversations and ask them for changes. Only on your messages, not teammates'.", i.mcp && i.mcp.talk !== false)
+      + toggle("mcp-manage", "Manage your sites", "Restart, update or delete any of your sites, this one too, and manage their domains and teammates. It's told to check with you before anything destructive.", i.mcp?.manage)
+      + (i.mail || (i.pages?.state === "live" && i.customDomain?.status === "active") ? mail(i, me) : ""))}
+    ${group("Updates", toggle("autoupdate", "Update automatically", "Installs each new Agent Keyboard version when no job is running, and tells the site's agent what's new.", i.autoUpdate !== false)
+      + (latest ? `<div class="r">${text(behind ? "Update available" : "Up to date")}${behind ? `<button class="btn ghost" data-a="update">Update now</button>` : ""}</div>` : ""))}
+    ${group("This site", `<button type="button" class="r" data-a="restart">${text("Restart", "Only needed if the bar is stuck")}</button>`
+      + more("tech", "Technical details", "", `<div class="meta">Sprite <b>${esc(i.id)}</b> · ${esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : i.fly?.state === "live" ? " · Fly" : i.host?.state === "live" ? ` · ${esc(HOSTS[i.host.kind])}` : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>${i.migrate?.state === "skipped" ? moved(i) : ""}`)
+      + `<button type="button" class="r red" data-a="delete">${text("Delete site", "Your repo and its code stay")}</button>`)}
+  </div>`;
+}
+// The account's settings page.
+function account(me) {
+  const b = me.billing, credit = b?.ours;
+  const claude = credit ? more("claude", "Claude", `Agent Keyboard's, pay as you go · $${usd(b.credit)} left`, `<p class="small">$${usd(b.month)} used this month.</p><div class="row">${b.topups.map((n) => `<button type="button" class="btn ghost topup" data-usd="${n}">Add $${n}</button>`).join("")}</div><div class="row"><button type="button" class="btn ghost" id="clre">Switch to my Claude</button></div>`)
+    : me.claudeAccount ? more("claude", "Claude", "Connected", `<p class="small">Reconnect to fix a sign-in problem or use another Claude account.</p><div class="row"><button type="button" class="btn ghost" id="clre">Reconnect Claude</button>${b ? `<button type="button" class="btn ghost" id="clours">Use Agent Keyboard's Claude</button>` : ""}</div>${b ? `<p class="small gap">Agent Keyboard's Claude is pay as you go: no subscription needed.</p>` : ""}`) : "";
+  const cf = me.cloudflare ? more("cf", "Cloudflare", esc(me.cloudflare), `<p class="small">Hosts your sites and their domains.</p><button type="button" class="btn ghost" id="cfx">Disconnect<span class="sr"> Cloudflare</span></button><details class="sub" data-k="cf-new"${opened.has("cf-new") ? " open" : ""}><summary>Use a different token</summary>${cfForm(me)}</details>`)
+    : more("cf", "Cloudflare", "Not connected", cfForm(me));
+  const rs = me.resend ? more("rs", "Resend", "Sends email from your sites", `<p class="small">Connected (${esc(me.resend)}).</p><button type="button" class="btn ghost" id="rsx-acct">Disconnect<span class="sr"> Resend</span></button><details class="sub" data-k="rs-new"${opened.has("rs-new") ? " open" : ""}><summary>Use a different key</summary>${rsForm("acct")}</details>`)
+    : more("rs", "Resend", "Not connected. Sends email from your sites.", rsForm("acct"));
+  return group("Connections", claude + cf + rs)
+    + group("AIs that can manage your sites", `<div id="aislot"></div>${more("ai-new", "Connect another AI", "", `<p class="small">Add our MCP server, <code>https://agentkeyboard.com/mcp</code>, to Muse, Gemini, Claude, ChatGPT or any app that supports MCP. It can then set up and manage your sites for you.</p><a class="btn ghost" href="/connect">How to connect it</a>`)}`)
+    + group("Account", `<div id="chatslot"></div><div id="amslot"></div><button type="button" class="r" id="out">${text("Sign out", `Signed in as ${esc(me.login)}`)}</button><button type="button" class="r red" id="del"${me.instance ? ` aria-disabled="true"` : ""}>${text("Delete account", me.instance ? "Delete all your sites first" : "")}</button>`);
+}
+
 async function render(note) {
   const me = await api("me").catch(() => ({}));
   if (!me.signedIn) return location.replace("/signin");
   if (me.flyDead && me.instance) return location.replace("/start?reconnect=fly"); // Fly rejected our sign-in: connect it again (spec 35)
   listen(me.events);
-  document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><button type="button" id="out">${ICON.out}Sign out</button><button type="button" id="del"${me.instance ? ` aria-disabled="true" title="Delete all your sites first, then you can delete your account."` : ""}>${ICON.del}Delete account</button></div></details>`;
-  document.getElementById("out").onclick = () => api("logout", {}).then(() => location.reload());
-  document.getElementById("del").onclick = async () => {
+  document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><a href="/settings">${ICON.gear}Settings</a><button type="button" id="menu-out">${ICON.out}Sign out</button></div></details>`;
+  const v = view(), signOut = () => api("logout", {}).then(() => location.reload());
+  document.getElementById("menu-out").onclick = signOut;
+  const del = async () => {
     if (me.instance) return say("Delete all your sites first, then you can delete your account.");
     if (!await ask("Delete your Agent Keyboard account? We delete your Claude connector and the Fly, Cloudflare, Resend and GitHub tokens we keep, everything else we store about you, and sign you out. This can't be undone. Your repos and your Fly, Cloudflare and GitHub accounts stay (uninstall the Agent Keyboard GitHub App on GitHub if you like).")) return;
     api("account/delete", {}).then(async (r) => { if (r.warning) await say(r.warning); location.reload(); }, (e) => say(e.message));
   };
-  document.getElementById("acts").innerHTML = `<a class="btn round" href="/start" title="Add a site" aria-label="Add a site">${ICON.add}</a>`;
-  let list;
-  let latest;
-  let shared;
-  let invited;
-  try { ({ instances: list, shared = [], invited = [], latest } = await api("instances")); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  document.getElementById("acts").innerHTML = v !== "sites" ? "" : `<a class="btn round" href="/start" title="Add a site" aria-label="Add a site">${ICON.add}</a>`;
+  let list = [], shared = [], invited = [], latest;
+  if (v !== "account") try { ({ instances: list, shared = [], invited = [], latest } = await api("instances")); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const none = !list.length && !shared.length && !invited.length; // here for their connected AIs, or just deleted the last site
   // Only sites shared with them (a teammate): those are the page; Cloudflare only matters once they add their own.
-  document.querySelector(".headrow h1").textContent = list.length || none ? "Your sites" : "Shared with you";
-  // The card's title is the site's address: the custom domain once active, else Pages, else the repo's own domain.
-  const host = (i) => (i.fly?.state === "live" ? i.fly.live : i.host?.live ? i.host.live : i.pages?.state === "live" ? (i.customDomain?.status === "active" ? i.customDomain.host : i.pages.live) : i.starter ? i.url : i.domain).replace("https://", "");
-  $app.innerHTML = (note ? `<p class="note">${esc(note)}</p>` : "") + (none ? `<div class="card"><p>No sites yet.</p><div class="row"><a class="btn" href="/start">Set up a site</a></div></div>` : "") + (me.cloudflare || !list.length ? "" : cfForm(me)) + list.map((i) => {
-    const behind = latest ? i.version !== latest : null, bad = !["running", "warm", "cold", "checking"].includes(i.status);
-    return `
-    <div class="card inst" data-id="${esc(i.id)}" data-adv="${esc(`${i.id}@${i.createdAt}`)}">
-      <div class="head"><h2>${bad ? `<span class="dot bad" title="${esc(i.status)}"></span>` : ""}<a href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener" title="Opens signed in to the bar">${esc(host(i))}</a>${i.pages?.state === "live" && i.customDomain?.status === "active" ? ` ${unlink(i.customDomain.host)}` : ""}</h2></div>
-      <div class="meta"><a href="https://github.com/${esc(i.repo)}" target="_blank" rel="noopener">${esc(i.repo)}</a></div>
-      <div class="meta upd"><span>${behind === null ? "" : behind ? `Agent Keyboard update available · <button class="link" data-a="update">Update now</button>` : "Agent Keyboard is up to date"}</span><label class="auto" title="Installs each new Agent Keyboard version when no job is running, and tells its agent about new releases so it can suggest how to use them">Auto-update<button class="switch" role="switch" aria-checked="${i.autoUpdate !== false}" data-a="autoupdate" aria-label="Auto-update"></button></label></div>
-      ${i.starter || i.tagPath || held(i) ? "" : i.asking ? `<p class="note">Your site's agent is adding the bar to your site: it picks the right file for how the site is built, then pushes. Your host redeploys a minute or two later.</p>` : `<pre>${esc(i.tag)}</pre>`}
-      ${moved(i)}
-      ${hosting(i, me)}
-      ${i.status === "reconnect Fly" ? `<p class="err">Our access to your Fly account expired or was revoked. <a href="/start?reconnect=fly">Reconnect Fly</a></p>` : ""}
-      <div class="row actions">${i.host ? (i.host.state === "error" ? `<button class="btn ghost" data-a="pages">Retry hosting setup</button>` : "") : i.fly ? (["error", "available"].includes(i.fly.state) ? `<button class="btn ghost" data-a="pages">${i.fly.state === "error" ? "Retry Fly setup" : "Deploy to Fly"}</button>` : "") : !me.cloudflare || i.pages?.state === "live" || i.pages?.state === "setting up" ? "" : `<button class="btn ghost" data-a="pages">${i.pages?.state === "error" ? "Retry Cloudflare Pages" : "Host on Cloudflare Pages"}</button>`}${i.starter || i.tagPath || held(i) || i.asking ? "" : `<button class="btn ghost" data-a="tag" title="Commits the tag to your site's index.html, or has your site's agent add it where it belongs">Add the tag for me</button>`}</div>
-      <div class="foot"><details class="more"><summary>Advanced</summary><div class="meta">Sprite <b>${esc(i.id)}</b> · ${esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : i.fly?.state === "live" ? " · Fly" : i.host?.state === "live" ? ` · ${esc(HOSTS[i.host.kind])}` : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>
-        <div class="meta"><label class="auto perm" title="It can read your other sites' conversations and start one with their agents to ask for changes. Only on your messages, not teammates'.">Allow this agent to talk with your other sites' agents<button class="switch" role="switch" aria-checked="${!!i.mcp && i.mcp.talk !== false}" data-a="mcp-talk"></button></label></div>
-        <div class="meta"><label class="auto perm" title="Restart, update or delete any of your sites, this one included, and manage their domains and teammates. It confirms destructive steps with you first.">Allow it to manage your Agent Keyboard sites, this one too<button class="switch" role="switch" aria-checked="${!!i.mcp?.manage}" data-a="mcp-manage"></button></label></div>${i.mail || (i.pages?.state === "live" && i.customDomain?.status === "active") ? mail(i, me) : ""}${team(i)}</details><div class="tools"><button class="btn ghost round" data-a="restart" title="Restart (only needed if the bar is stuck)" aria-label="Restart">${ICON.restart}</button><button class="btn ghost round danger" data-a="delete" title="Delete site" aria-label="Delete site"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></svg></button></div><a class="btn primary" href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener">Open site</a></div>
-    </div>`;
-  }).join("") + (list.length ? `<p class="small hint">Bar not showing? Open from here to enable.</p>` : "") + `${me.cloudflare ? `<p class="small acct">Cloudflare: connected (${esc(me.cloudflare)})<span><a href="#" id="cfre">Use a different token</a> · <a href="#" id="cfx">Disconnect</a></span></p>` : ""}${me.resend ? `<p class="small acct">Resend: connected (${esc(me.resend)})<span><a href="#" id="rsre">Use a different key</a> · <a href="#" id="rsx-acct">Disconnect</a></span></p>` : ""}${me.billing?.ours ? `<p class="small acct">Claude: Agent Keyboard's, pay as you go ($${usd(me.billing.credit)} credit · $${usd(me.billing.month)} used this month)<span>Top up ${me.billing.topups.map((n) => `<a href="#" class="topup" data-usd="${n}">$${n}</a>`).join(" ")} · <a href="#" id="clre">Switch to my Claude</a></span></p>`
-      : me.claudeAccount ? `<p class="small acct">Claude: connected<span><a href="#" id="clre">Reconnect Claude</a>${me.billing ? ` · <a href="#" id="clours" title="Pay as you go on our Claude: no subscription needed">Use Agent Keyboard's Claude</a>` : ""}</span></p>` : ""}<div id="aislot"></div><div id="amslot"></div><div id="chatslot"></div><div id="cfslot"></div>`
+  if (v === "sites") $h1.textContent = list.length || none ? "Your sites" : "Shared with you";
+  document.getElementById("note").textContent = note ?? "";
+  if (v === "account") $app.innerHTML = account(me);
+  else if (v === "site") {
+    const i = list.find((x) => x.id === new URLSearchParams(location.search).get("site"));
+    if (i) ($h1.textContent = hostOf(i)), (document.title = `${hostOf(i)} settings · Agent Keyboard`);
+    $app.innerHTML = i ? site(i, me, latest) : `<div class="card"><p>This site isn't in your account. It may have been deleted, or belong to another account.</p><div class="row"><a class="btn" href="/dashboard">Your sites</a></div></div>`;
+  } else $app.innerHTML = (none ? `<div class="card"><p>No sites yet.</p><div class="row"><a class="btn" href="/start">Set up a site</a></div></div>` : "")
+    + (!me.cloudflare && list.some((i) => (i.host ?? i.fly ?? i.pages)?.state !== "live") ? `<div class="card"><h2>Connect Cloudflare</h2>${cfForm(me)}</div>` : "")
+    + list.map((i) => card(i, me)).join("") + (list.length ? `<p class="small">Tap a site to open it with the bar.</p>` : "")
     // Spec 40 M3: sites other people shared with you. Open (signed in to the bar) or Leave; managing them stays with the owner.
     // Invites to their GitHub login not joined yet: Join does what the invite link does, so they don't need the link.
     + (shared.length || invited.length ? `${list.length ? `<h2 class="shared-h">Shared with you</h2>` : ""}${invited.map((i) => `<div class="card shared"><div class="head"><h2>${esc(i.host)}</h2></div><div class="meta"><a href="https://github.com/${esc(i.repo)}" target="_blank" rel="noopener">${esc(i.repo)}</a> · invited by @${esc(i.owner)}</div><div class="foot"><a class="btn primary" href="/cloud/instances/${esc(i.id)}/join">Join</a></div></div>`).join("")}${shared.map((i) => `<div class="card shared" data-id="${esc(i.id)}"><div class="head"><h2><a href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener" title="Opens signed in to the bar">${esc(i.host)}</a></h2></div><div class="meta"><a href="https://github.com/${esc(i.repo)}" target="_blank" rel="noopener">${esc(i.repo)}</a> · shared by @${esc(i.owner)}</div><div class="foot"><button class="btn ghost" type="button" data-leave="${esc(i.id)}" data-host="${esc(i.host)}">Leave</button><a class="btn primary" href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener">Open site</a></div></div>`).join("")}` : "");
@@ -232,20 +296,24 @@ async function render(note) {
     if (!(await ask(`Leave ${x.dataset.host}? You won't have the bar there any more. You stay on its repo on GitHub.`))) return;
     try { await api(`instances/${x.dataset.leave}/leave`, {}); render(`You left ${x.dataset.host}.`); } catch (e) { render(e.message); }
   }));
-  amRow();
-  aiRows();
+  if (v === "account") {
+    amRow();
+    aiRows();
+    document.getElementById("out").onclick = signOut;
+    document.getElementById("del").onclick = del;
+  }
   // Spec 31: anymcp agents turned on with this setup.
   // This page's own agent ("Agent Keyboard") is the Chat agent row below, so it isn't listed here too.
   if (me.anymcp) api("anymcp").then(({ agents }) => {
     amStale = agents.some((a) => a.app === "Agent Keyboard" && a.stale);
     amSync();
-    document.getElementById("amslot").innerHTML = agents.filter((a) => a.app !== "Agent Keyboard").map((a) => `<p class="small acct">anymcp: ${esc(a.app)} on${a.stale ? " (still on your previous Claude: switch it from its bar)" : ""}<span><a href="#" class="amoff" data-sprite="${esc(a.sprite)}" data-app="${esc(a.app)}">Turn off</a></span></p>`).join("");
+    if (v !== "account") return;
+    document.getElementById("amslot").innerHTML = agents.filter((a) => a.app !== "Agent Keyboard").map((a) => more(`am-${a.sprite}`, `${esc(a.app)} chat agent`, "On", `${a.stale ? `<p class="small">Still on your previous Claude: switch it from its bar.</p>` : ""}<button type="button" class="btn ghost amoff" data-sprite="${esc(a.sprite)}" data-app="${esc(a.app)}">Turn off</button>`)).join("");
     document.querySelectorAll(".amoff").forEach((x) => x.addEventListener("click", async (e) => {
       e.preventDefault();
       if (await ask(`Turn off anymcp for ${x.dataset.app}? This deletes its Sprite from your Fly account.`)) api("anymcp/off", { sprite: x.dataset.sprite }).then(() => render(), (err) => render(err.message));
     }));
   }, () => {});
-  for (const id of advanced()) $app.querySelector(`.inst[data-adv="${CSS.escape(id)}"] details.more`)?.setAttribute("open", "");
   clearTimeout(timer);
   if (list.some((i) => i.pages?.state === "setting up" || i.host?.state === "setting up" || i.fly?.state === "setting up" || i.mail?.status === "setting up")) timer = setTimeout(() => render(note), 3000);
   else if (list.some((i) => i.customDomain?.status === "pending")) timer = setTimeout(() => render(note), 30e3);
@@ -256,7 +324,7 @@ async function render(note) {
     try { await api(`instances/${id}/domain`, { host: f.querySelector("input").value }); render(); }
     catch (err) { btn.disabled = false; btn.textContent = "Add domain"; f.querySelector(".err")?.remove(); f.insertAdjacentHTML("beforeend", `<p class="err">${esc(err.message)}</p>`); }
   }));
-  // Connecting Resend from a site's Advanced also sets up that site's email.
+  // Connecting Resend from a site's settings also sets up that site's email.
   const rsWire = () => $app.querySelectorAll("form.rsf").forEach((f) => (f.onsubmit = async (e) => {
     e.preventDefault();
     const id = f.closest(".inst")?.dataset.id, btn = f.querySelector("button");
@@ -265,14 +333,6 @@ async function render(note) {
     catch (err) { btn.disabled = false; btn.textContent = "Connect"; f.querySelector(".err")?.remove(); f.insertAdjacentHTML("beforeend", `<p class="err">${keyLink(err.message)}</p>`); }
   }));
   rsWire();
-  document.getElementById("rsre")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    const slot = document.getElementById("cfslot");
-    slot.innerHTML = `<div class="card"><h2>Connect Resend</h2>${rsForm("acct")}<div class="row"><button class="btn ghost" type="button" id="rsx">Cancel</button></div></div>`;
-    slot.scrollIntoView({ behavior: "smooth" });
-    document.getElementById("rsx").onclick = () => (slot.innerHTML = "");
-    rsWire();
-  });
   $app.querySelectorAll("form.team").forEach((f) => {
     const id = f.closest(".inst").dataset.id, btn = f.querySelector("button:not([data-login])");
     const fail = (err) => { f.querySelector(".err")?.remove(); f.insertAdjacentHTML("beforeend", `<p class="err">${esc(err.message)}</p>`); };
@@ -314,12 +374,12 @@ async function render(note) {
       } catch (err) {
         if (err.message === "Sign in with GitHub again") return (location.href = "/cloud/github/login?next=dashboard");
         btn.disabled = false; btn.textContent = "Connect";
-        document.querySelector("#cf .err")?.remove();
+        e.target.parentNode.querySelector(".err")?.remove();
         e.target.insertAdjacentHTML("afterend", `<p class="err">${esc(err.message)}</p>`);
       }
     };
   };
-  if (!me.cloudflare && list.length) wire();
+  if (document.getElementById("cff")) wire();
   const disconnect = (id, path, msg) => document.getElementById(id)?.addEventListener("click", async (e) => {
     e.preventDefault();
     if (await ask(msg)) api(path, {}).then(() => render(), (err) => render(err.message));
@@ -340,15 +400,7 @@ async function render(note) {
     e.preventDefault();
     claudeSwitch(true);
   });
-  document.getElementById("cfre")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    const slot = document.getElementById("cfslot");
-    slot.innerHTML = cfForm(me);
-    slot.scrollIntoView({ behavior: "smooth" });
-    document.getElementById("cfx").onclick = () => (slot.innerHTML = "");
-    wire();
-  });
-  $app.querySelectorAll("button[data-a]").forEach((b) => (b.onclick = async () => {
+  $app.querySelectorAll(".inst button[data-a]").forEach((b) => (b.onclick = async () => {
     const id = b.closest(".inst").dataset.id, a = b.dataset.a;
     if (a === "domain-remove" && !await ask(`Remove this domain from your Pages site? Its DNS record stays; delete it yourself if you no longer need it.${b.closest(".inst").querySelector("[data-a=email-toggle][aria-checked=true]") ? " Email from this domain stops too." : ""}`)) return;
     // Email: on sets it up (first connecting Resend, with the guided steps); off deletes the site's sending key.
@@ -375,9 +427,8 @@ async function render(note) {
     if (a === "delete" && !await ask(`Delete ${id}? This removes the Sprite and its Claude connector from your Fly account${pg?.project && !pg.git ? ", and the Cloudflare deploy workflow, secret and variables from your repo" : inst?.fly?.ours ? ", and the Fly deploy workflow and token from your repo" : ""}${inst?.mail?.keyId ? ", and the site's Resend sending key" : ""}. Your repo and its code stay.`)) return;
     const offline = a === "delete" && !!pg?.created && await ask(`Also take the website offline? OK deletes its Cloudflare Pages project ${pg.project}${inst.customDomain ? ` (and ${inst.customDomain.host} stops serving it)` : ""}. Cancel keeps the site up as it is now.`);
     (b.closest(".row")?.querySelectorAll("button") ?? [b]).forEach((x) => (x.disabled = true));
-    b.classList.remove("round"); // the progress label replaces the icon
     b.textContent = LABEL[a];
-    try { const r = await api(`instances/${id}/${a}`, offline ? { offline } : {}); render(a === "delete" ? `Deleted ${id}.${r.warning ? ` ${r.warning}` : ""}` : a === "domain-remove" ? "Removed the domain." : a === "email-remove" ? "Email is off." : a === "email" ? "Setting up email…" : a === "tag" ? (r.path ? `Added the tag to ${r.path}. Your host redeploys from that commit.` : "Your site's agent is adding the tag now.") : a === "import-skip" ? (r.path ? "Starting fresh. The bar on your site now points here; your host redeploys in a minute." : r.asked ? "Starting fresh. Your site's agent is switching the bar on your site over to this one." : "Starting fresh.") : `${id}: ${a} done.`); }
+    try { const r = await api(`instances/${id}/${a}`, offline ? { offline } : {}); if (a === "delete" && v === "site") { history.replaceState(null, "", "/dashboard"); document.title = "Agent Keyboard dashboard"; document.getElementById("back").hidden = true; } render(a === "delete" ? `Deleted ${id}.${r.warning ? ` ${r.warning}` : ""}` : a === "domain-remove" ? "Removed the domain." : a === "email-remove" ? "Email is off." : a === "email" ? "Setting up email…" : a === "tag" ? (r.path ? `Added the tag to ${r.path}. Your host redeploys from that commit.` : "Your site's agent is adding the tag now.") : a === "import-skip" ? (r.path ? "Starting fresh. The bar on your site now points here; your host redeploys in a minute." : r.asked ? "Starting fresh. Your site's agent is switching the bar on your site over to this one." : "Starting fresh.") : `${id}: ${a} done.`); }
     catch (e) { if (e.message === "Sign in with GitHub again") location.href = "/cloud/github/login?next=dashboard"; else render(e.message); }
   }));
 }
@@ -391,12 +442,6 @@ if (matchMedia("(hover: hover)").matches) { // mouse: open on hover; touch keeps
   addEventListener("mouseover", (e) => document.querySelectorAll(".acct-menu").forEach((d) => (d.open = d.contains(e.target))));
   addEventListener("click", (e) => e.detail && e.target.closest(".acct-menu summary") && e.preventDefault());
 }
-// Which cards have Advanced open survives re-renders and reloads.
-const advanced = () => { try { return JSON.parse(localStorage.getItem("ak-advanced")) ?? []; } catch { return []; } };
-$app.addEventListener("toggle", (e) => {
-  const id = e.target.matches?.("details.more") && e.target.closest(".inst")?.dataset.adv; // per site and creation, so a re-added site starts collapsed
-  if (id) localStorage.setItem("ak-advanced", JSON.stringify([...advanced().filter((x) => x !== id), ...(e.target.open ? [id] : [])]));
-}, true);
 let rev, events;
 function listen(url) {
   if (events || !url) return;
@@ -438,10 +483,12 @@ setup: (x) => api("anymcp/enable", { code: x?.code ?? x }) });
 function amRow() {
   const el = document.getElementById("chatslot");
   if (!el || amOn === null) return;
-  el.innerHTML = `<p class="small acct" title="An agent in a chat bar on this page that lists, sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.">Chat agent: ${amOn ? "on" : "off"}<span><a href="#" id="amtog">${amOn ? "Turn off" : "Turn on"}</a></span></p>${amOn ? `<p class="small acct" title="Agent Keyboard news for your chat agent, at most once a day and 4 times a month, using a little of your Claude. (Setup results and replies to feedback you sent from the chat always reach it.) It can only read and tell you: any change waits for your OK.">Let agentkeyboard.com message my agent: ${amPush ? "on" : "off"}<span><a href="#" id="ampush">${amPush ? "Turn off" : "Turn on"}</a></span></p>${amPush ? `<p class="small acct" title="When our news fits, your chat agent may change your sites' settings (auto-update, agent access) on its own, and tells you what it did. Anything else still waits for your OK.">Let my agent act on agentkeyboard.com news without asking: ${amAuto ? "on" : "off"}<span><a href="#" id="amauto">${amAuto ? "Turn off" : "Turn on"}</a></span></p>` : ""}` : ""}`;
-  for (const [id, fn, v] of [["ampush", "push", amPush], ["amauto", "pushAuto", amAuto]]) {
-    const a = document.getElementById(id);
-    if (a) a.onclick = (e) => { e.preventDefault(); a.textContent = "Saving…"; anymcp[fn](!v).then(() => anymcp.refresh()).catch((err) => { amRow(); say(err.message); }); }; // refresh: anymcp.push/pushAuto don't repaint its open menu
+  el.innerHTML = more("chat", "Chat agent", amOn ? "On" : "Off", `<p class="small">An agent in a chat bar on this page that sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.</p><button type="button" class="btn ghost" id="amtog">${amOn ? "Turn off" : "Turn on"}</button>`)
+    + (amOn ? toggle("ampush", "Get Agent Keyboard news", "At most once a day and 4 times a month, using a little of your Claude. The chat agent can only read it and tell you.", amPush) : "")
+    + (amOn && amPush ? toggle("amauto", "Act on news without asking", "It may change your sites' settings (updates, agent access) when our news fits, and tells you what it did. Anything else still waits for your OK.", amAuto) : "");
+  for (const [a, fn, v] of [["ampush", "push", amPush], ["amauto", "pushAuto", amAuto]]) {
+    const b = el.querySelector(`[data-a="${a}"]`);
+    if (b) b.onclick = () => { b.setAttribute("aria-checked", !v); b.disabled = true; anymcp[fn](!v).then(() => anymcp.refresh()).catch((err) => say(err.message)).finally(amRow); }; // refresh: anymcp.push/pushAuto don't repaint its open menu
   }
   document.getElementById("amtog").onclick = async (e) => {
     e.preventDefault();

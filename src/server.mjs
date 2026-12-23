@@ -1,4 +1,4 @@
-// The control plane's web server: /start (sign up and provision), /signin, /dashboard (manage),
+// The control plane's web server: /start (sign up and provision), /signin, /dashboard and /settings (manage),
 // and their JSON API under /cloud/. Zero deps. agentkeyboard.com proxies these paths here.
 //
 // Env: PORT, DATA_DIR, PUBLIC_URL (https://agentkeyboard.com), CLOUD_KEY (64 hex: encrypts
@@ -54,7 +54,7 @@ const resends = db.table("cloud_resend", { sealed: true, emailKey: true }); // e
 const accts = db.table("cloud_accounts", { sealed: true, emailKey: true }); // email → Fly + Claude, billing, anymcp agents
 const flows = db.table("cloud_flows", { sealed: true, emailKey: true }); // email → the start flow in progress
 const switches = db.table("cloud_switches", { sealed: true, emailKey: true }); // email → a Claude switch in progress
-const states = db.table("cloud_states"); // oauth state → "start" | "dashboard" | a path
+const states = db.table("cloud_states"); // oauth state → "start" | "dashboard" | "settings" | a path
 const feedbacks = db.table("cloud_feedback"); // spec 23 reports and replies
 const revs = db.table("cloud_revs", { emailKey: true }); // email → { rev }: bumped on every change, pushed over Realtime
 // Oldest first.
@@ -202,9 +202,9 @@ async function anthropicProxy(req, res, u) {
   const k = PAID && tok && sha(tok); // a site's token, or an anymcp agent's (spec 31)
   const site = k && (await load(`data->>aiKey=eq.${k}`))[0], agent = k && !site && (await anymcpOwner("aiKey", k));
   const email = site?.email ?? agent, a = email && (await accts.get(email)); // an anymcp agent's token outlives a switch away from ours
-  if (!a || (site && a.claude !== "ak")) return send(res, 401, apiErr("authentication_error", `This site isn't on Agent Keyboard's Claude. Reconnect Claude at ${BASE}/dashboard`));
-  if ((a.credit ?? 0) < MIN) return send(res, 402, apiErr("billing_error", `Out of Agent Keyboard credit ($${Math.max(0, (a.credit ?? 0) / 1e6).toFixed(2)} left). Top up at ${BASE}/dashboard`));
-  if (a.day?.d === new Date().toISOString().slice(0, 10) && a.day.spent >= DAILY) return send(res, 402, apiErr("billing_error", `Today's $${DAILY / 1e6} limit on Agent Keyboard's Claude is used up. It resets at midnight UTC, or switch to your own Claude at ${BASE}/dashboard`));
+  if (!a || (site && a.claude !== "ak")) return send(res, 401, apiErr("authentication_error", `This site isn't on Agent Keyboard's Claude. Reconnect Claude at ${BASE}/settings`));
+  if ((a.credit ?? 0) < MIN) return send(res, 402, apiErr("billing_error", `Out of Agent Keyboard credit ($${Math.max(0, (a.credit ?? 0) / 1e6).toFixed(2)} left). Top up at ${BASE}/settings`));
+  if (a.day?.d === new Date().toISOString().slice(0, 10) && a.day.spent >= DAILY) return send(res, 402, apiErr("billing_error", `Today's $${DAILY / 1e6} limit on Agent Keyboard's Claude is used up. It resets at midnight UTC, or switch to your own Claude at ${BASE}/settings`));
   const c = await forward(req, res, path, env.ANTHROPIC_API_KEY);
   if (c) await charge(email, c).catch((e) => console.error("charge", email, c, e.message));
 }
@@ -257,7 +257,7 @@ const anymcpPage = async (s) => {
 <h1>Set up <span class="app">this app</span>'s chat agent</h1>
 ${!s ? "<p>Signing you in…</p>" : !ready ? `<div class="card"><p>Connect Fly and Claude on Agent Keyboard first, then start again from <span class="app">the app</span>.</p><div class="row"><a class="btn" href="/dashboard">Open the dashboard</a></div></div>` : `<p>It uses what you already connected here, so you don't sign in to Fly or Claude again.</p>
 <div class="card" id="ask"><div class="meta"><b>Fly.io</b></div><p>Runs on its own Sprite (<code>ak-anymcp-…</code>) in your Fly account.</p><div class="meta"><b>Claude</b></div><p>${claude}</p>
-<p class="small">Turn it off any time from the chat bar or your dashboard. That deletes only its Sprite.</p>
+<p class="small">Turn it off any time from the chat bar or your Agent Keyboard settings. That deletes only its Sprite.</p>
 <div class="row"><button class="btn" id="on">Continue</button><button class="btn ghost" id="no" type="button">Cancel</button></div></div>`}<p id="msg" role="alert"></p></div>
 <script>
 const KEY = "ak-anymcp", h = new URLSearchParams(location.hash.slice(1)).get("code") ? location.hash.slice(1) : sessionStorage.getItem(KEY) ?? "";
@@ -765,7 +765,7 @@ function domainOffer(d) {
 }
 /** A token made before buying was added can't use the Registrar. */
 function registrarError(e) {
-  if (e.status === 401 || e.status === 403) throw Object.assign(new Error(`The Cloudflare token can't buy domains yet. At https://dash.cloudflare.com/profile/api-tokens edit the Agent Keyboard token and add Account → Registrar Domains → Admin, or create a new one (${TOKEN_URL}) and paste it on ${BASE}/dashboard (Use a different token). In a chat with secret cards, ask for the new one with \`\`\`secret CLOUDFLARE_API_TOKEN account instead (hint: ${TOKEN_URL}), which replaces the old token.`), { code: 403 });
+  if (e.status === 401 || e.status === 403) throw Object.assign(new Error(`The Cloudflare token can't buy domains yet. At https://dash.cloudflare.com/profile/api-tokens edit the Agent Keyboard token and add Account → Registrar Domains → Admin, or create a new one (${TOKEN_URL}) and paste it on ${BASE}/settings (Cloudflare → Use a different token). In a chat with secret cards, ask for the new one with \`\`\`secret CLOUDFLARE_API_TOKEN account instead (hint: ${TOKEN_URL}), which replaces the old token.`), { code: 403 });
   throw e;
 }
 /** After a purchase: wait for the registration (up to 5 min), then serve the site at the new domain. */
@@ -890,7 +890,7 @@ async function feedbackReply(req, res) {
   latestCache.at = 0;
   const version = await latest().catch(() => null);
   const when = !version || inst.version === version ? "" : inst.autoUpdate === false
-    ? "\n\n(Your site isn't on this version yet and auto-update is off: update it from the dashboard to get the fix.)"
+    ? "\n\n(Your site isn't on this version yet and auto-update is off: update it from its settings on the dashboard to get the fix.)"
     : "\n\n(Your site isn't on this version yet: auto-update installs it within the hour.)";
   // Sent as a message, not a note, so the site's agent wakes up and answers.
   const code = await toSite(inst, "messages", { text: f.text.slice(0, 5000) + when, page: report.page || "/", sender: "Agent Keyboard" });
@@ -1447,9 +1447,14 @@ const routes = {
     if (!(await hasDash(s))) return redirect(res, "/start");
     send(res, 200, readFileSync(new URL("dashboard.html", PAGES)), "text/html; charset=utf-8");
   },
+  // The same file, which shows the account's settings, or one site's with ?site= (spec 47). No sites needed: it's where you delete your account.
+  "GET /settings": async (q, req, res, s) => {
+    if (!s) return redirect(res, "/signin?next=settings");
+    send(res, 200, readFileSync(new URL("dashboard.html", PAGES)), "text/html; charset=utf-8");
+  },
   "GET /signin": async (q, req, res, s) => {
     const join = /^\/cloud\/join\/[\w-]{20,}$/.test(q.get("next") ?? "") && q.get("next");
-    if (s && (await ghUser(s.login))) return redirect(res, join || (q.get("next") === "start" ? "/start" : "/dashboard"));
+    if (s && (await ghUser(s.login))) return redirect(res, join || (["start", "settings"].includes(q.get("next")) ? `/${q.get("next")}` : "/dashboard"));
     send(res, 200, readFileSync(new URL("signin.html", PAGES)), "text/html; charset=utf-8");
   },
   "GET /anymcp": async (q, req, res, s) => {
@@ -1519,7 +1524,7 @@ const routes = {
     if (!appReady()) return send(res, 503, { error: "GitHub App not set up yet" });
     const state = randomBytes(16).toString("hex");
     const n = q.get("next") ?? "";
-    await states.put(state, { next: n === "dashboard" || n.startsWith("/oauth/authorize?") || n === "/anymcp" || /^\/cloud\/join\/[\w-]{20,}$/.test(n) ? n : "start", exp: Date.now() + 3600e3 });
+    await states.put(state, { next: n === "dashboard" || n === "settings" || n.startsWith("/oauth/authorize?") || n === "/anymcp" || /^\/cloud\/join\/[\w-]{20,}$/.test(n) ? n : "start", exp: Date.now() + 3600e3 });
     redirect(res, authorizeUrl(state));
   },
   // OAuth callback, and the App's post-install redirect (which also carries a code).
@@ -1673,7 +1678,7 @@ const routes = {
   "POST /cloud/billing/topup": async (q, req, res, s, b) => {
     if (!s) return send(res, 401, { error: "Sign in" });
     if (!PAID || !TOPUPS.includes(b.usd)) return send(res, 400, { error: "Pick a top-up amount" });
-    send(res, 200, { url: await checkout(env.STRIPE_SECRET_KEY, s.email, b.usd, `${BASE}/dashboard`) });
+    send(res, 200, { url: await checkout(env.STRIPE_SECRET_KEY, s.email, b.usd, `${BASE}/settings`) });
   },
 
   // Connect Cloudflare once (spec #13): verify the pasted token and keep it sealed for this user's instances.
