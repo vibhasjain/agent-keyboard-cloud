@@ -2140,6 +2140,7 @@ async function dispatch(req, res, u, s, b) {
 await importFiles({ db, DATA, open, tables: { insts, users, cfs, resends, accts, feedbacks } });
 const approve = approvals({ db, BASE, send, redirect, find, ghUser, dispatch, page, escH, signOut: SIGN_OUT });
 const mcpServer = await mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase, can: async (i) => can(i, await acct(i.email)) });
+every("holds", 5 * 60e3, () => mcpServer.settle());
 const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, anymcpBot: mcpServer.anymcpBot, spritesOf: async (inst) => sprites(await mint(open(inst.assertion))) }); // specs 41, 42
 every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), approve.table, ...mcpServer.tables].map((t) => t.purge())));
 createServer(async (req, res) => {
