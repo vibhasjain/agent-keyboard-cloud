@@ -65,6 +65,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     const r = await grants.update(aiId(g), (cur) => (cur && cur.gen === g.gen ? { ...cur, ...set(cur) } : undefined));
     return r && r.gen === g.gen ? r : undefined;
   }
+  /** End a connection. Only the row with this gen: a token left from before a disconnect can't end a newer approval. Deleting the row ends the access; the rest is cleanup. */
+  async function drop(g) {
+    const gone = await grants.delWhere(`id=eq.${aiId(g)}&data->>gen=${g.gen ? `eq.${g.gen}` : "is.null"}`);
+    for (const t of [codes, access, refresh]) for (const [h, v] of await t.rows(byEmail(g.email))) if (v.client === g.client && v.gen === g.gen) await t.del(h);
+    return gone > 0;
+  }
   const hostOf = (uri) => { try { return new URL(uri).hostname; } catch { return ""; } };
   // Connections from before the table: a row (no gen, like their tokens) for each unexpired refresh token. Once; the marker goes last.
   if (!(await keys.get("grants"))) {
@@ -115,6 +121,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     authorization_endpoint: `${BASE}/oauth/authorize`,
     token_endpoint: `${BASE}/oauth/token`,
     registration_endpoint: `${BASE}/oauth/register`,
+    revocation_endpoint: `${BASE}/oauth/revoke`,
+    revocation_endpoint_auth_methods_supported: ["none"],
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
@@ -200,6 +208,18 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return (json(res, 400, { error: "unsupported_grant_type" }), true);
     }
 
+    // The app says it's done (RFC 7009), e.g. its connector was removed: its refresh token ends the connection, an access token only itself.
+    // Holding the token is the proof. Always 200, so it tells nothing about tokens that aren't the caller's.
+    if (req.method === "POST" && path === "/oauth/revoke") {
+      const b = await read(req, 1e4), h = sha(String(b.token ?? ""));
+      const r = await refresh.get(h), g = r ?? (await access.get(h));
+      if (g && (!b.client_id || b.client_id === g.client)) {
+        if (!r) await access.del(h);
+        else if (await drop(g)) notify(g.email);
+      }
+      return (json(res, 200, {}), true);
+    }
+
     if (path === "/mcp") {
       const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
       const h = tok && sha(tok), g = h && ((await access.get(h)) ?? (await sites.get(h)) ?? (await users.get(h)));
@@ -235,12 +255,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     async ais(email) {
       return (await grants.rows(byEmail(email))).filter(([, v]) => v.created).map(([id, { name, host, created, used }]) => ({ id, name, host, created, used })).sort((a, b) => a.created - b.created);
     },
-    /** Disconnect one: false if it isn't this user's (or is already gone). Deleting the row ends its access; the rest is cleanup. */
+    /** Disconnect one: false if it isn't this user's (or is already gone). */
     async disconnect(email, id) {
       const g = await grants.get(id);
-      if (g?.email !== email || !(await grants.del(id))) return false;
-      for (const t of [codes, access, refresh]) for (const [h, v] of await t.rows(byEmail(email))) if (v.client === g.client && v.gen === g.gen) await t.del(h);
-      return true;
+      return g?.email === email && drop(g);
     },
     // Whether this user has Claude connected: a client that registered as Claude.
     async claude(email) {
