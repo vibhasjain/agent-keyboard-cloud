@@ -1720,6 +1720,13 @@ const routes = {
     notify(s.email);
     send(res, 200, { ok: true });
   },
+  // Spec 46: the AIs connected over MCP (Claude, Muse, Gemini CLI…). For the dashboard's session only: no MCP tool calls these.
+  "GET /cloud/ais": async (q, req, res, s) => send(res, s ? 200 : 401, s ? { ais: await mcpServer.ais(s.email) } : { error: "Sign in" }),
+  "POST /cloud/ais/remove": async (q, req, res, s, b) => {
+    if (!s) return send(res, 401, { error: "Sign in" });
+    if (await mcpServer.disconnect(s.email, String(b.id ?? ""))) notify(s.email);
+    send(res, 200, { ok: true }); // already gone is fine too
+  },
 
   // Delete my account, once every site is deleted: the shared Claude connector, then every credential and record we keep for this user.
   "POST /cloud/account/delete": async (q, req, res, s) => {

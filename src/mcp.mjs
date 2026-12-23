@@ -30,12 +30,16 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   // The store (spec 34): grants are keyed by sha(token) and sealed; `exp` drops them when they run out.
   const T = (n, o) => db.table(`cloud_mcp_${n}`, o);
   const clients = T("clients"); // client_id → a registered OAuth client
-  const access = T("access", { sealed: true }), refresh = T("refresh", { sealed: true }); // → { login, email, client, exp }
+  const access = T("access", { sealed: true }), refresh = T("refresh", { sealed: true }); // → { login, email, client, gen, exp }
+  // Spec 46: one row per connected AI (a user + an OAuth client), id aiId() → { login, email, client, gen, name, host, created, used, exp }.
+  // Its codes and tokens work only while the row exists with their `gen`, so a disconnect is deleting the row; approving again makes a
+  // new gen, so nothing from before comes back (halo's server/tla/Disconnect.tla). Only Allow creates one: everything else goes through touch().
+  const grants = T("grants");
   const sites = T("sites", { sealed: true }); // → { login, email, from, talk, manage }: a site agent's grant (spec #16), until switched off
   // Spec 32: anymcp's bar on the dashboard. → { login, email }, one MCP token per user, until revoked.
   // Its bar knows the user from an ES256 JWT of the dashboard session, checked against /.well-known/jwks.json.
   const users = T("users", { sealed: true });
-  const codes = T("codes", { sealed: true }); // sha(code) → { client, redirect_uri, challenge, login, email, exp }: single use
+  const codes = T("codes", { sealed: true }); // sha(code) → { client, redirect_uri, challenge, login, email, gen, exp }: single use
   const sent = T("sent"); // relayed messages { site, text, at, job, error }, so read_conversation shows them before the agent picks them up
   const bars = T("bar", { sealed: true, emailKey: true }); // email → { token, exp }: a Supabase session minted like /cloud/open's handoff
   const keys = T("keys", { sealed: true });
@@ -55,6 +59,22 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   const now = () => Math.floor(Date.now() / 1000);
   const jwt = (s) => signed(kid, jwkPriv, { iss: BASE, aud: "anymcp", sub: s.login, email: s.email, iat: now(), exp: now() + 600 });
   const byEmail = (email) => `email=eq.${encodeURIComponent(email)}`;
+  const aiId = (g) => sha(`${g.email} ${g.client}`);
+  /** Update the row a code or token belongs to. undefined: it was disconnected. */
+  async function touch(g, set) {
+    const r = await grants.update(aiId(g), (cur) => (cur && cur.gen === g.gen ? { ...cur, ...set(cur) } : undefined));
+    return r && r.gen === g.gen ? r : undefined;
+  }
+  const hostOf = (uri) => { try { return new URL(uri).hostname; } catch { return ""; } };
+  // Connections from before the table: a row (no gen, like their tokens) for each unexpired refresh token. Once; the marker goes last.
+  if (!(await keys.get("grants"))) {
+    for (const g of await refresh.all()) {
+      const c = await clients.get(g.client), at = g.exp - REFRESH_TTL; // tokens rotate, so this is when it last refreshed
+      await grants.add(aiId(g), { login: g.login, email: g.email, client: g.client, name: c?.client_name ?? "", host: hostOf(c?.redirect_uris[0]), created: at, used: at, exp: g.exp });
+      await touch(g, (cur) => ({ created: Math.min(cur.created, at), used: Math.max(cur.used, at), exp: Math.max(cur.exp, g.exp) }));
+    }
+    await keys.put("grants", { done: Date.now() });
+  }
   const anymcpJson = {
     name: "Agent Keyboard",
     mcpUrl: `${BASE}/mcp`,
@@ -152,8 +172,12 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       if (req.method === "GET") return (consent(res, p, s, c), true);
       if (p.csrf !== mac(`${s.login} ${p.client_id} ${p.redirect_uri} ${p.code_challenge}`)) return (send(res, 403, "This page expired. Start again from the app you're connecting.", "text/plain; charset=utf-8"), true);
       if (p.deny) return (redirect(res, back(p, { error: "access_denied", state: p.state })), true);
-      const code = randomBytes(32).toString("base64url");
-      await codes.put(sha(code), { client: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, login: s.login, email: s.email, exp: Date.now() + CODE_TTL });
+      const code = randomBytes(32).toString("base64url"), exp = Date.now() + CODE_TTL;
+      // A live row keeps its gen, so a second install sharing the client id doesn't sign out the first. `created` is set once the app has its tokens.
+      const { gen } = await grants.update(aiId({ email: s.email, client: p.client_id }), (cur) => ({
+        login: s.login, email: s.email, client: p.client_id, created: null, used: null, ...cur, gen: cur ? cur.gen : randomUUID(), name: c.client_name, host: hostOf(p.redirect_uri), exp: Math.max(cur?.exp ?? 0, exp),
+      }));
+      await codes.put(sha(code), { client: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, login: s.login, email: s.email, gen, exp });
       return (redirect(res, back(p, { code, state: p.state, iss: BASE })), true);
     }
 
@@ -162,14 +186,16 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       if (b.grant_type === "authorization_code") {
         const c = typeof b.code === "string" ? await codes.take(sha(b.code)) : undefined; // single use, on any instance
         if (!c || c.exp < Date.now() || c.client !== b.client_id || c.redirect_uri !== b.redirect_uri || sha(String(b.code_verifier ?? "")) !== c.challenge) return (json(res, 400, { error: "invalid_grant" }), true);
+        if (!(await touch(c, (cur) => ({ created: cur.created ?? Date.now(), exp: Date.now() + REFRESH_TTL })))) return (json(res, 400, { error: "invalid_grant" }), true); // disconnected meanwhile
         notify(c.email); // pages showing "Connect to Claude" switch to "Manage in Claude"
-        return (json(res, 200, await issue({ login: c.login, email: c.email, client: c.client })), true);
+        return (json(res, 200, await issue({ login: c.login, email: c.email, client: c.client, gen: c.gen })), true);
       }
       if (b.grant_type === "refresh_token") {
         const h = sha(String(b.refresh_token ?? "")), g = await refresh.get(h);
         if (!g || g.exp < Date.now() || (b.client_id && b.client_id !== g.client)) return (json(res, 400, { error: "invalid_grant" }), true);
         if (!(await refresh.take(h))) return (json(res, 400, { error: "invalid_grant" }), true); // spent meanwhile (rotating, single use)
-        return (json(res, 200, await issue({ login: g.login, email: g.email, client: g.client })), true);
+        if (!(await touch(g, () => ({ exp: Date.now() + REFRESH_TTL })))) return (json(res, 400, { error: "invalid_grant" }), true); // disconnected
+        return (json(res, 200, await issue({ login: g.login, email: g.email, client: g.client, gen: g.gen })), true);
       }
       return (json(res, 400, { error: "unsupported_grant_type" }), true);
     }
@@ -177,7 +203,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     if (path === "/mcp") {
       const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
       const h = tok && sha(tok), g = h && ((await access.get(h)) ?? (await sites.get(h)) ?? (await users.get(h)));
-      if (!g || g.exp < Date.now() || (g.from && (await find(g.from))?.email !== g.email)) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
+      const ai = g?.client && (await grants.get(aiId(g))); // only connected AIs' tokens have a client
+      if (!g || g.exp < Date.now() || (g.client && (!ai || ai.gen !== g.gen)) || (g.from && (await find(g.from))?.email !== g.email)) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
+      if (ai && !(ai.used > Date.now() - 3600e3)) touch(g, () => ({ used: Date.now() })).catch((e) => console.error("ai used", e.message));
       await fresh(g.login);
       for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
       const server = tools({ login: g.login, email: g.email }, req, g.from ? { from: g.from, talk: g.talk !== false, manage: !!g.manage } : null);
@@ -198,15 +226,25 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     },
     // Delete my account: every Claude grant, site-agent grant and anymcp token of this user, and their bar session.
     async forget(login, email) {
-      await Promise.all([access, refresh, sites, users, bars].map((t) => t.delWhere(byEmail(email))));
+      await Promise.all([grants, codes, access, refresh, sites, users, bars].map((t) => t.delWhere(byEmail(email))));
     },
     async revoke(id) {
       for (const [h, v] of await sites.rows()) if (v.from === id) await sites.del(h);
     },
-    // Whether this user has Claude connected: an unexpired grant to a client that registered as Claude.
+    /** Spec 46: the AIs connected to this account, oldest first (an approval the app hasn't finished yet isn't one). */
+    async ais(email) {
+      return (await grants.rows(byEmail(email))).filter(([, v]) => v.created).map(([id, { name, host, created, used }]) => ({ id, name, host, created, used })).sort((a, b) => a.created - b.created);
+    },
+    /** Disconnect one: false if it isn't this user's (or is already gone). Deleting the row ends its access; the rest is cleanup. */
+    async disconnect(email, id) {
+      const g = await grants.get(id);
+      if (g?.email !== email || !(await grants.del(id))) return false;
+      for (const t of [codes, access, refresh]) for (const [h, v] of await t.rows(byEmail(email))) if (v.client === g.client && v.gen === g.gen) await t.del(h);
+      return true;
+    },
+    // Whether this user has Claude connected: a client that registered as Claude.
     async claude(email) {
-      for (const g of await refresh.all(byEmail(email))) if (/claude/i.test((await clients.get(g.client))?.client_name ?? "")) return true;
-      return false;
+      return (await this.ais(email)).some((a) => /claude/i.test(a.name));
     },
     // News for one user's anymcp chat agent (only if they turned push on there; anymcp allows 1 a day, 4 in 30 days).
     // kind "reply": an answer the user is waiting for, delivered with push off and outside those caps (20 a day; pushAuto never applies).
@@ -227,7 +265,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       return [...new Set((await users.rows()).map(([, v]) => v.login).filter(Boolean))];
     },
     bar, // the secret route forwards a site's key to its Sprite as the owner
-    tables: [access, refresh, codes, sent, bars], // purged of expired rows hourly
+    tables: [grants, access, refresh, codes, sent, bars], // purged of expired rows hourly
   });
 
   // ---- relay (spec #15): talk to a site's own agent as its owner, through the same API the bar uses ----
