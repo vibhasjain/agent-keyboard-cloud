@@ -77,7 +77,7 @@ summary.r{ list-style:none; } summary.r::-webkit-details-marker{ display:none; }
 .in{ padding:4px 18px 18px; } .g > .in{ padding-top:14px; } .r + .in{ padding-top:0; } .in:has(> .rsslot:only-child:empty){ display:none; } .in .gap{ margin:12px 0 0; } .in form.dom label, .team > label:first-child{ margin-top:0; }
 .in details.sub{ margin-top:14px; } details.sub summary{ width:max-content; padding:6px 0; font-size:14px; color:var(--amber); cursor:pointer; }
 .in > :last-child, .in > form > :last-child, .card > :last-child, .todo > :last-child{ margin-bottom:0; } .row + p{ margin-top:14px; }
-.meta a, .err a, small a, p.small a{ text-decoration:underline; text-underline-offset:3px; } .head > .btn{ flex-shrink:0; }
+.meta a, .err a, small a, .card p a:not(.btn), p.small a{ text-decoration:underline; text-underline-offset:3px; } .head > .btn{ flex-shrink:0; }
 .team .ctl{ display:flex; align-items:center; gap:8px; margin-left:auto; }
 .sr{ position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .ask{ margin:auto; max-width:420px; background:var(--bg-2); color:var(--ink); border:1px solid var(--rule-2); border-radius:14px; padding:22px; font:15px/1.5 var(--sans); } .ask::backdrop{ background:rgba(0,0,0,.6); }

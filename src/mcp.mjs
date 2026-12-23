@@ -26,7 +26,7 @@ async function read(req, limit = 1e6) {
   return Object.fromEntries(new URLSearchParams(s));
 }
 
-export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase }) {
+export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase, can }) {
   // The store (spec 34): grants are keyed by sha(token) and sealed; `exp` drops them when they run out.
   const T = (n, o) => db.table(`cloud_mcp_${n}`, o);
   const clients = T("clients"); // client_id → a registered OAuth client
@@ -35,7 +35,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   // Its codes and tokens work only while the row exists with their `gen`, so a disconnect is deleting the row; approving again makes a
   // new gen, so nothing from before comes back (halo's server/tla/Disconnect.tla). Only Allow creates one: everything else goes through touch().
   const grants = T("grants");
-  const sites = T("sites", { sealed: true }); // → { login, email, from, talk, manage }: a site agent's grant (spec #16), until switched off
+  const sites = T("sites", { sealed: true }); // → { login, email, from }: a site agent's grant (spec #16), until switched off
   // Spec 32: anymcp's bar on the dashboard. → { login, email }, one MCP token per user, until revoked.
   // Its bar knows the user from an ES256 JWT of the dashboard session, checked against /.well-known/jwks.json.
   const users = T("users", { sealed: true });
@@ -224,12 +224,14 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
       const h = tok && sha(tok), g = h && ((await access.get(h)) ?? (await sites.get(h)) ?? (await users.get(h)));
       const ai = g?.client && (await grants.get(aiId(g))); // only connected AIs' tokens have a client
-      if (!g || g.exp < Date.now() || (g.client && (!ai || ai.gen !== g.gen)) || (g.from && (await find(g.from))?.email !== g.email)) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
+      // A site's agent may do what its owner allows right now (spec 47), whatever it was granted with.
+      const from = g?.from && (await find(g.from)), perms = from?.email === g?.email && from ? await can(from) : null;
+      if (!g || g.exp < Date.now() || (g.client && (!ai || ai.gen !== g.gen)) || (g.from && !(perms?.talk || perms?.manage))) return (json(res, 401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"` }), true);
       if (ai && !(ai.used > Date.now() - 3600e3)) touch(g, () => ({ used: Date.now() })).catch((e) => console.error("ai used", e.message));
       await fresh(g.login);
       for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
       // `ai` marks every call as an AI's, so the routes hold what needs the owner's own tap (approvals.mjs).
-      const server = tools({ login: g.login, email: g.email, ai: g.from ? `The agent of ${g.from}` : g.client ? ai.name || ai.host || "A connected AI" : "Your chat agent" }, req, g.from ? { from: g.from, talk: g.talk !== false, manage: !!g.manage } : null);
+      const server = tools({ login: g.login, email: g.email, ai: g.from ? `The agent of ${g.from}` : g.client ? ai.name || ai.host || "A connected AI" : "Your chat agent" }, req, g.from ? { from: g.from, talk: perms.talk, manage: perms.manage } : null);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => { transport.close(); server.close(); });
       await server.connect(transport);
@@ -239,10 +241,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     return false;
   }, {
     /** A grant for `inst`'s own agent (spec #16), replacing any earlier one. Returns the token. */
-    async grant(inst, talk, manage) {
+    async grant(inst) {
       await this.revoke(inst.id);
       const token = randomBytes(32).toString("base64url");
-      await sites.put(sha(token), { login: inst.login, email: inst.email, from: inst.id, talk: !!talk, manage: !!manage });
+      await sites.put(sha(token), { login: inst.login, email: inst.email, from: inst.id });
       return token;
     },
     // Delete my account: every Claude grant, site-agent grant and anymcp token of this user, and their bar session.
@@ -447,7 +449,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
         site: i.id, name: i.siteId, status: ["warm", "cold", "suspended"].includes(i.status) ? "asleep (idle, nothing is wrong; it wakes on the next message)" : i.status, repo: i.repo,
         url: i.customDomain?.status === "active" ? `https://${i.customDomain.host}` : i.fly?.live ?? i.pages?.live ?? i.url,
         hosting: i.host ? `${{ netlify: "Netlify", vercel: "Vercel", ghpages: "GitHub Pages" }[i.host.kind] ?? "own host"} (the user's own setup): ${i.host.state}${i.host.error ? ` (${i.host.error})` : ""}` : i.fly ? `Fly (${i.fly.app}): ${i.fly.state}${i.fly.error ? ` (${i.fly.error})` : ""}` : i.pages?.state === "live" ? "Cloudflare Pages" : i.pages?.state ? `Cloudflare Pages: ${i.pages.state}${i.pages.error ? ` (${i.pages.error})` : ""}` : "not on Pages",
-        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state}${t.review ? ", needs review" : ""})`), auto_update: i.autoUpdate !== false, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: !!i.mcp?.talk, can_manage_other_sites: !!i.mcp?.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
+        domain: i.pages?.state === "live" ? domainText(i) : undefined, teammates: (i.team ?? []).map((t) => `@${t.login} (${t.state}${t.review ? ", needs review" : ""})`), auto_update: i.can.auto, email: mailText(i), moved_from: i.previous ? { from: i.previous.origin, state: i.migrate?.state === "skipped" ? `started fresh (can still bring it over: ${BASE}/cloud/import/${i.id})` : i.migrate?.state ?? `not asked yet, the old bar is still on the site (bring it over: ${BASE}/cloud/import/${i.id})`, report: i.migrate?.report ?? i.migrate?.error } : undefined, its_agent: { can_message_other_sites: i.can.talk, can_manage_other_sites: i.can.manage }, open_signed_in: open(i.id), created: i.createdAt?.slice(0, 10), via: i.via ?? "web",
       }))));
     server.registerTool("site_action", {
       description: "restart or update a site's Sprite, (re)host it on Cloudflare Pages (pages), add the bar's script tag: committed to its index.html when that's its only page, else its own agent adds it where it belongs and pushes (tag), start fresh instead of bringing an older bar's notes over (import-skip), or delete it (removes the Sprite and its Claude connector from the user's Fly account, and the Cloudflare deploy workflow, secret and variables and the Resend sending key we added; the repo's code stays, and the website stays up unless offline: true). Delete returns a link where the user approves it.",
@@ -466,15 +468,14 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       }[a.state] ?? a.result);
     });
     server.registerTool("site_settings", {
-      description: "A site's settings, as on its Settings page on the dashboard: auto_update (update the Sprite with each Agent Keyboard version; after any update, by hand too, its agent gets our latest release notes and may suggest or prepare changes but never ships them), agent_talk (its agent may read and message the user's other sites' agents) and agent_manage (its agent may manage the user's sites, this one too). Omitted fields stay as they are; list_sites shows the current values.",
+      description: "A site's settings, as on its Settings page on the dashboard: auto_update (update the Sprite with each Agent Keyboard version; after any update, by hand too, its agent gets our latest release notes and may suggest or prepare changes but never ships them), agent_talk (its agent may read and message the user's other sites' agents) and agent_manage (its agent may manage the user's sites, this one too). Omitted fields stay as they are. The user's Trusted mode (a switch only they can change, on their Settings page) turns all three on for every site. list_sites shows the current values.",
       inputSchema: { site, auto_update: z.boolean().optional(), agent_talk: z.boolean().optional(), agent_manage: z.boolean().optional() },
     }, async ({ site: id, auto_update, agent_talk, agent_manage }) => {
       const i = await find(id);
-      if (auto_update != null && auto_update !== (i.autoUpdate !== false)) await call("POST", `/cloud/instances/${i.id}/autoupdate`, {});
-      const talk = agent_talk ?? !!i.mcp?.talk, manage = agent_manage ?? !!i.mcp?.manage;
-      if (talk !== !!i.mcp?.talk || manage !== !!i.mcp?.manage) await call("POST", `/cloud/instances/${i.id}/mcp`, { talk, manage });
-      const n = await find(id);
-      return text({ site: n.id, auto_update: n.autoUpdate !== false, its_agent: { can_message_other_sites: !!n.mcp?.talk, can_manage_other_sites: !!n.mcp?.manage } });
+      if (auto_update != null) await call("POST", `/cloud/instances/${i.id}/autoupdate`, { on: auto_update });
+      if (agent_talk != null || agent_manage != null) await call("POST", `/cloud/instances/${i.id}/mcp`, { talk: agent_talk, manage: agent_manage });
+      const n = await find(id), late = [[auto_update, n.can.auto], [agent_talk, n.can.talk], [agent_manage, n.can.manage]].some(([want, is]) => want === false && is);
+      return text({ site: n.id, auto_update: n.can.auto, its_agent: { can_message_other_sites: n.can.talk, can_manage_other_sites: n.can.manage }, ...(late && { note: `Saved, but Trusted mode is on for the user's account, which keeps it on. It takes effect when they turn Trusted mode off on ${BASE}/settings.` }) });
     });
     server.registerTool("connect_resend", { description: "Check the Resend connection (needed for setup_email; connected once for all sites, like Cloudflare). If missing, returns the page where the user pastes their key.", annotations: { readOnlyHint: true } }, async () => {
       const me = await call("GET", "/cloud/me");

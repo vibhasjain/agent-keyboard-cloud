@@ -175,13 +175,14 @@ async function claudeSwitch(start) {
 }
 
 // Spec 46: the AIs connected to this account over MCP. An app picks its own name, so each row also shows where its sign-in went.
+let aiHtml = ""; // shown while a re-render fetches the list again
 const ago = (t) => { const d = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`; };
 const day = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
 async function aiRows() {
   const slot = document.getElementById("aislot");
   let ais;
   try { ({ ais } = await api("ais")); } catch (e) { slot.innerHTML = `<div class="r"><p class="err">${esc(e.message)}</p></div>`; return; }
-  slot.innerHTML = ais.map((a) => {
+  slot.innerHTML = aiHtml = ais.map((a) => {
     const where = ["localhost", "127.0.0.1", "[::1]"].includes(a.host) ? "on a computer" : a.host, name = a.name || (where === "on a computer" ? "An app on a computer" : where) || "Unnamed app";
     return more(`ai-${a.id}`, esc(name), a.used ? `Used ${ago(a.used)}` : "Not used yet", `<p class="small">${where ? `Signed in from ${where === "on a computer" ? "an app on a computer" : `<b>${esc(where)}</b>`}. ` : ""}Connected ${day(a.created)}.</p><button type="button" class="btn ghost" data-ai="${esc(a.id)}" data-name="${esc(name)}">Disconnect<span class="sr"> ${esc(name)}</span></button>`);
   }).join("");
@@ -229,8 +230,31 @@ const card = (i, me) => {
   const errs = [i.customDomain?.error, i.mail?.status === "error" && `Email: ${i.mail.error}`].filter(Boolean).map((e) => `<p class="err">${keyLink(e)}</p>`).join(""), t = todo(i, me) + errs;
   return `<div class="card inst" data-id="${esc(i.id)}"><div class="head"><div><h2><a href="/cloud/open/${esc(i.id)}" target="_blank" rel="noopener">${esc(hostOf(i))}</a></h2><small>${status(i)}</small></div><a class="btn ghost" href="${settingsUrl(i)}">Settings<span class="sr"> for ${esc(hostOf(i))}</span></a></div>${t ? `<div class="todo">${t}</div>` : ""}</div>`;
 };
+// Spec 47: what agents may do, in one place: a site's page has the switch for that site, Settings the one for all of them.
+const PERM = {
+  talk: ["Talk with your other sites' agents", "It can read their conversations and ask them for changes. Only on your messages, not teammates'."],
+  manage: ["Manage your sites", "Restart and update your sites, and manage their domains and teammates. Deleting or moving a site, making its code public, buying a domain and inviting someone wait for your OK."],
+  auto: ["Update automatically", "Installs each new Agent Keyboard version when no job is running, and tells the site's agent what's new."],
+};
+const by = (title) => `<div class="r">${text(title, `On with <a href="/settings">Trusted mode</a>`)}</div>`;
+const hasTeam = (i) => !!i.team?.some((t) => t.state !== "lost access");
+const names = (l) => (l.length > 3 ? `${l.slice(0, 2).join(", ")} and ${l.length - 2} more` : l.join(l.length === 2 ? " and " : ", "));
+function trust(me) {
+  const on = me.trusted === true, l = me.perms ?? [], failed = l.filter((x) => x.sync === "failed"), busy = l.filter((x) => x.sync === "applying");
+  const out = on ? l.filter((x) => x.team && !x.manage) : [], link = (x) => `<a href="${settingsUrl(x)}">${esc(x.host)}</a>`;
+  const all = (k, title, sub) => {
+    const can = k === "manage" ? l.filter((x) => !x.team || x.manage) : l, n = l.filter((x) => x[k]).length;
+    const left = k === "manage" && l.length > can.length ? ` Sites with teammates are left out: turn it on from their own page.` : "";
+    return toggle(`perm-${k}`, title, `${n && n < can.length ? `On for ${n} of ${can.length} sites. ` : ""}${sub}${left}`, can.length > 0 && n >= can.length, can.length ? "" : " disabled");
+  };
+  return group("Agents", toggle("trusted", "Trusted mode", "Your sites' agents handle everyday things on all your sites, new ones too, without asking.", on)
+    + (busy.length || failed.length ? `<div class="in" role="status">${busy.length ? `<p class="small">Setting up ${busy.length === 1 ? esc(busy[0].host) : `${busy.length} sites`}…</p>` : ""}${failed.length ? `<p class="err">Couldn't reach ${names(failed.map(link))}. Anything you turned off is off already. The rest is tried again every hour.</p><div class="row"><button type="button" class="btn ghost" data-a="perm-retry">Try again now</button></div>` : ""}</div>` : "")
+    + (out.length ? `<div class="in"><p class="small">${names(out.map(link))} can't manage your other sites, because ${out.length === 1 ? "it has" : "they have"} teammates.</p></div>` : "")
+    + more("trusted-what", "What it allows", "", `<p class="small">It turns on:</p><ul class="facts small"><li>Agents read each other's conversations and ask each other for changes.</li><li>They restart and update your sites, and manage their domains and teammates.</li><li>Updates install automatically.</li><li>Your chat agent, if you use it, gets our news and can change your sites' settings to fit.</li></ul><p class="small">On or off, these always wait for your OK: deleting or moving a site, making its code public, buying a domain, inviting someone.</p><p class="small">Turning it off brings back the choices you had before.</p>`))
+    + (on ? "" : `${l.length ? `<h2 class="gh">Permissions for all your sites</h2><div class="g">${all("talk", "Talk with each other", "Your sites' agents can read each other's conversations and ask each other for changes.")}${all("manage", ...PERM.manage)}${all("auto", ...PERM.auto)}<div id="chatperm"></div></div>` : ""}`);
+}
 // A site's settings page.
-function site(i, me, latest) {
+function site(i, me, latest, trusted) {
   const behind = latest && i.version !== latest, t = todo(i, me), w = i.host ?? i.fly ?? i.pages ?? {};
   const live = w.state === "live";
   return `<div class="inst" data-id="${esc(i.id)}">
@@ -238,10 +262,10 @@ function site(i, me, latest) {
     ${t ? `<div class="card">${t}</div>` : ""}
     ${live ? `<h2 class="gh">${i.pages?.state === "live" && !i.host && !i.fly ? "Domain" : "Hosting"}</h2><div class="g">${i.customDomain?.status === "active" && !i.host && !i.fly ? hosting(i, me) : `<div class="in">${hosting(i, me)}</div>`}</div>` : ""}
     <h2 class="gh">Teammates</h2><div class="g"><div class="in">${team(i)}</div></div>
-    ${group("What this site's agent can do", toggle("mcp-talk", "Talk with your other sites' agents", "It can read their conversations and ask them for changes. Only on your messages, not teammates'.", i.mcp && i.mcp.talk !== false)
-      + toggle("mcp-manage", "Manage your sites", "Restart, update or delete any of your sites, this one too, and manage their domains and teammates. It's told to check with you before anything destructive.", i.mcp?.manage)
+    ${group("What this site's agent can do", (trusted ? by("Talk with your other sites' agents") : toggle("mcp-talk", ...PERM.talk, i.can.talk))
+      + (trusted && !hasTeam(i) ? by("Manage your sites") : toggle("mcp-manage", PERM.manage[0], (trusted ? "Trusted mode leaves this off for a site with teammates, because they can steer its agent. Turn it on only if you trust them with all your sites. " : "") + PERM.manage[1], i.can.manage))
       + (i.mail || (i.pages?.state === "live" && i.customDomain?.status === "active") ? mail(i, me) : ""))}
-    ${group("Updates", toggle("autoupdate", "Update automatically", "Installs each new Agent Keyboard version when no job is running, and tells the site's agent what's new.", i.autoUpdate !== false)
+    ${group("Updates", (trusted ? by("Update automatically") : toggle("autoupdate", ...PERM.auto, i.can.auto))
       + (latest ? `<div class="r">${text(behind ? "Update available" : "Up to date")}${behind ? `<button class="btn ghost" data-a="update">Update now</button>` : ""}</div>` : ""))}
     ${group("This site", `<button type="button" class="r" data-a="restart">${text("Restart", "Only needed if the bar is stuck")}</button>`
       + more("tech", "Technical details", "", `<div class="meta">Sprite <b>${esc(i.id)}</b> · ${asleep(i) ? "asleep (wakes on the next message)" : esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : i.fly?.state === "live" ? " · Fly" : i.host?.state === "live" ? ` · ${esc(HOSTS[i.host.kind])}` : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>${i.migrate?.state === "skipped" ? moved(i) : ""}`)
@@ -257,8 +281,8 @@ function account(me) {
     : more("cf", "Cloudflare", "Not connected", cfForm(me));
   const rs = me.resend ? more("rs", "Resend", "Sends email from your sites", `<p class="small">Connected (${esc(me.resend)}).</p><button type="button" class="btn ghost" id="rsx-acct">Disconnect<span class="sr"> Resend</span></button><details class="sub" data-k="rs-new"${opened.has("rs-new") ? " open" : ""}><summary>Use a different key</summary>${rsForm("acct")}</details>`)
     : more("rs", "Resend", "Not connected. Sends email from your sites.", rsForm("acct"));
-  return group("Connections", claude + cf + rs)
-    + group("AIs that can manage your sites", `<div id="aislot"></div>${more("ai-new", "Connect another AI", "", `<p class="small">Add our MCP server, <code>https://agentkeyboard.com/mcp</code>, to Muse, Gemini, Claude, ChatGPT or any app that supports MCP. It can then set up and manage your sites for you.</p><a class="btn ghost" href="/connect">How to connect it</a>`)}`)
+  return trust(me) + group("Connections", claude + cf + rs)
+    + group("AIs that can manage your sites", `<div id="aislot">${aiHtml}</div>${more("ai-new", "Connect another AI", "", `<p class="small">Add our MCP server, <code>https://agentkeyboard.com/mcp</code>, to Muse, Gemini, Claude, ChatGPT or any app that supports MCP. It can then set up and manage your sites for you.</p><a class="btn ghost" href="/connect">How to connect it</a>`)}`)
     + group("Account", `<div id="chatslot"></div><div id="amslot"></div><button type="button" class="r" id="out">${text("Sign out", `Signed in as ${esc(me.login)}`)}</button><button type="button" class="r red" id="del"${me.instance ? ` aria-disabled="true"` : ""}>${text("Delete account", me.instance ? "Delete all your sites first" : "")}</button>`);
 }
 
@@ -276,17 +300,19 @@ async function render(note) {
     api("account/delete", {}).then(async (r) => { if (r.warning) await say(r.warning); location.reload(); }, (e) => say(e.message));
   };
   document.getElementById("acts").innerHTML = v !== "sites" ? "" : `<a class="btn round" href="/start" title="Add a site" aria-label="Add a site">${ICON.add}</a>`;
-  let list = [], shared = [], invited = [], latest;
-  if (v !== "account") try { ({ instances: list, shared = [], invited = [], latest } = await api("instances")); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  let list = [], shared = [], invited = [], latest, trusted;
+  if (v !== "account") try { ({ instances: list, shared = [], invited = [], latest, trusted } = await api("instances")); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const none = !list.length && !shared.length && !invited.length; // here for their connected AIs, or just deleted the last site
   // Only sites shared with them (a teammate): those are the page; Cloudflare only matters once they add their own.
   if (v === "sites") $h1.textContent = list.length || none ? "Your sites" : "Shared with you";
   document.getElementById("note").textContent = note ?? "";
-  if (v === "account") $app.innerHTML = account(me);
+  amTrust = { on: me.trusted === true, was: me.chatWas };
+  const at = document.activeElement?.dataset?.a; // a switch keeps the keyboard's place when progress re-renders the page
+  if (v === "account") { $app.innerHTML = account(me); if (at) $app.querySelector(`[data-a="${CSS.escape(at)}"]`)?.focus(); }
   else if (v === "site") {
     const i = list.find((x) => x.id === new URLSearchParams(location.search).get("site"));
     if (i) ($h1.textContent = hostOf(i)), (document.title = `${hostOf(i)} settings · Agent Keyboard`);
-    $app.innerHTML = i ? site(i, me, latest) : `<div class="card"><p>This site isn't in your account. It may have been deleted, or belong to another account.</p><div class="row"><a class="btn" href="/dashboard">Your sites</a></div></div>`;
+    $app.innerHTML = i ? site(i, me, latest, trusted) : `<div class="card"><p>This site isn't in your account. It may have been deleted, or belong to another account.</p><div class="row"><a class="btn" href="/dashboard">Your sites</a></div></div>`;
   } else $app.innerHTML = (none ? `<div class="card"><p>No sites yet.</p><div class="row"><a class="btn" href="/start">Set up a site</a></div></div>` : "")
     + (!me.cloudflare && list.some((i) => (i.host ?? i.fly ?? i.pages)?.state !== "live") ? `<div class="card"><h2>Connect Cloudflare</h2>${cfForm(me)}</div>` : "")
     + list.map((i) => card(i, me)).join("") + (list.length ? `<p class="small">Tap a site to open it with the bar.</p>` : "")
@@ -297,7 +323,16 @@ async function render(note) {
     if (!(await ask(`Leave ${x.dataset.host}? You won't have the bar there any more. You stay on its repo on GitHub.`))) return;
     try { await api(`instances/${x.dataset.leave}/leave`, {}); render(`You left ${x.dataset.host}.`); } catch (e) { render(e.message); }
   }));
+  amFollow();
   if (v === "account") {
+    const flip = (a, fn) => $app.querySelectorAll(`[data-a="${a}"]`).forEach((b) => (b.onclick = () => {
+      const to = b.getAttribute("aria-checked") !== "true";
+      if (b.matches(".switch")) b.setAttribute("aria-checked", to); else b.disabled = true;
+      fn(to).then(() => render(), (e) => render(e.message));
+    }));
+    flip("trusted", (on) => api("trusted", { on }));
+    flip("perm-retry", () => api("trusted", { on: me.trusted === true }));
+    for (const k of ["talk", "manage", "auto"]) flip(`perm-${k}`, (on) => api("perms", { [k]: on }));
     amRow();
     aiRows();
     document.getElementById("out").onclick = signOut;
@@ -419,10 +454,8 @@ async function render(note) {
     }
     if (a === "mcp-talk" || a === "mcp-manage") {
       b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true");
-      const card = b.closest(".inst"), is = (x) => card.querySelector(`[data-a="${x}"]`).getAttribute("aria-checked") === "true";
-      const talk = is("mcp-talk"), manage = is("mcp-manage");
-      card.querySelectorAll("[data-a^=mcp-]").forEach((x) => (x.disabled = true));
-      return api(`instances/${id}/mcp`, { talk, manage }).then(() => render(), (e) => render(e.message));
+      b.closest(".inst").querySelectorAll("[data-a^=mcp-]").forEach((x) => (x.disabled = true));
+      return api(`instances/${id}/mcp`, { [a.slice(4)]: b.getAttribute("aria-checked") === "true" }).then(() => render(), (e) => render(e.message));
     }
     const inst = list.find((x) => x.id === id), pg = inst?.pages;
     if (a === "delete" && !await ask(`Delete ${id}? This removes the Sprite and its Claude connector from your Fly account${pg?.project && !pg.git ? ", and the Cloudflare deploy workflow, secret and variables from your repo" : inst?.fly?.ours ? ", and the Fly deploy workflow and token from your repo" : ""}${inst?.mail?.keyId ? ", and the site's Resend sending key" : ""}. Your repo and its code stay.`)) return;
@@ -458,13 +491,30 @@ function listen(url) {
 <script>
 // Spec 32: anymcp.chat's agent, to manage these sites by chatting. Its bar knows the user from a short JWT of this
 // session; Turn on gives it an MCP token for /mcp, revoked once the agent is off.
-let amJwt, amOn = null, amPush = false, amAuto = false, amStarting = false, amStale = false, amSwitched = false;
+let amJwt, amOn = null, amPush = false, amAuto = false, amStarting = false, amStale = false, amSwitched = false, amSetup = false, amTrust = null, amBusy = false, amDone = null;
 // After a Claude switch here (Reconnect Claude, or our Claude), the chat agent follows: we are its setup provider,
 // so a fresh in-page handoff moves it to the new Claude. Once per page load, so a failure can't loop.
 function amSync() {
   if (!amStale || !amOn || amStarting || amSwitched) return;
   amSwitched = true;
   amEnable().catch((err) => { amStarting = false; say(err.message); });
+}
+// Trusted mode also covers the chat agent's two permissions. They live in its bar, so the page switches them, after saving what
+// they were (chatWas) to put back when trusted mode goes off. Once per change: what the user then picks in the bar stays.
+async function amFollow() {
+  if (amBusy || !amTrust || amOn === null || amStarting || amSetup) return;
+  const { on, was } = amTrust, chat = (b) => api("trusted/chat", b);
+  if (!amOn) amDone = null;
+  if (amOn ? (on ? was?.set : !was) || amDone === on : !was) return;
+  amBusy = true; // stays on after a failure, so it can't loop; the next page load tries again
+  try {
+    if (!amOn) await chat({}); // the chat agent was turned off: nothing to put back
+    else if (on) { await chat({ push: amPush, auto: amAuto }); await anymcp.push(true); await anymcp.pushAuto(true); await chat({ set: true }); }
+    else { await anymcp.pushAuto(was.auto); await anymcp.push(was.push); await chat({}); }
+    if (amOn) (amDone = on), anymcp.refresh();
+    amBusy = false;
+    render();
+  } catch (err) { document.getElementById("note").textContent = `Couldn't change your chat agent's permissions: ${err.message} Reload the page to try again.`; }
 }
 window.anymcp = Object.assign(window.anymcp || {}, { token: async () => {
   if (!amJwt || amJwt.exp < Date.now() + 60e3) { const r = await fetch("/cloud/anymcp/jwt"); amJwt = r.ok ? { t: (await r.json()).token, exp: Date.now() + 600e3 } : null; }
@@ -484,11 +534,12 @@ setup: (x) => api("anymcp/enable", { code: x?.code ?? x }) });
 function amRow() {
   const el = document.getElementById("chatslot");
   if (!el || amOn === null) return;
-  el.innerHTML = more("chat", "Chat agent", amOn ? "On" : "Off", `<p class="small">An agent in a chat bar on this page that sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.</p><button type="button" class="btn ghost" id="amtog">${amOn ? "Turn off" : "Turn on"}</button>`)
-    + (amOn ? toggle("ampush", "Get Agent Keyboard news", "At most once a day and 4 times a month, using a little of your Claude. The chat agent can only read it and tell you.", amPush) : "")
-    + (amOn && amPush ? toggle("amauto", "Act on news without asking", "It may change your sites' settings (updates, agent access) when our news fits, and tells you what it did. Anything else still waits for your OK.", amAuto) : "");
+  el.innerHTML = more("chat", "Chat agent", amOn ? "On" : "Off", `<p class="small">An agent in a chat bar on this page that sets up and manages your sites and asks their agents for changes. It runs on a Sprite in your Fly account with your Claude.</p><button type="button" class="btn ghost" id="amtog">${amOn ? "Turn off" : "Turn on"}</button>`);
+  const perm = document.getElementById("chatperm"); // with trusted mode on, it decides these
+  if (perm) perm.innerHTML = (amOn ? toggle("ampush", "Chat agent: get Agent Keyboard news", "At most once a day and 4 times a month, using a little of your Claude. It can only read it and tell you.", amPush) : "")
+    + (amOn && amPush ? toggle("amauto", "Chat agent: act on news without asking", "It may change your sites' settings (updates, agent access) when our news fits, and tells you what it did. Anything else still waits for your OK.", amAuto) : "");
   for (const [a, fn, v] of [["ampush", "push", amPush], ["amauto", "pushAuto", amAuto]]) {
-    const b = el.querySelector(`[data-a="${a}"]`);
+    const b = perm?.querySelector(`[data-a="${a}"]`);
     if (b) b.onclick = () => { b.setAttribute("aria-checked", !v); b.disabled = true; anymcp[fn](!v).then(() => anymcp.refresh()).catch((err) => say(err.message)).finally(amRow); }; // refresh: anymcp.push/pushAuto don't repaint its open menu
   }
   document.getElementById("amtog").onclick = async (e) => {
@@ -511,9 +562,10 @@ addEventListener("anymcp:status", (e) => {
   if (on || setup) amStarting = false;
   else if (!amStarting && amOn !== false) api("anymcp/token/revoke", {}).catch(() => {}); // once per turn-off, not every check
   const changed = amPush !== !!push || amAuto !== !!pushAuto;
-  amPush = !!push; amAuto = !!pushAuto;
+  amPush = !!push; amAuto = !!pushAuto; amSetup = !!setup && !on;
   if (amOn !== on) { amOn = on; amRow(); amSync(); }
   else if (changed) amRow();
+  amFollow();
 });
 addEventListener("anymcp:changed", () => render());
 </script>
