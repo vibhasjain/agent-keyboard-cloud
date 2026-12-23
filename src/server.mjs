@@ -68,6 +68,8 @@ const sharedWith = async (email) => (await load(`data->team=cs.${encodeURICompon
 const pending = (t) => t.state === "invited" || t.state === "waiting on GitHub";
 /** Invites to this GitHub login not joined yet, so the dashboard can offer Join without the link. Matched by login (the session has no id); joining checks the id. */
 const invitedAs = async (login) => (await load(`data->team=cs.${encodeURIComponent(JSON.stringify([{ login }]))}`)).filter((i) => i.team.some((t) => t.login === login && pending(t)));
+/** Whether the dashboard has something to show: their own sites, ones shared with them or they're invited to, or connected AIs. If not, they go to /start. */
+const hasDash = async (s, own) => (own ?? (await mine(s.email))).length > 0 || (await Promise.all([sharedWith(s.email), invitedAs(s.login), mcpServer.ais(s.email)])).some((l) => l.length);
 /** Change one site without losing a write another instance made meanwhile. p: fields, or cur → fields. */
 async function patch(id, p) {
   const r = await insts.update(id, (cur) => cur && { ...cur, ...(typeof p === "function" ? p(cur) : p), updatedAt: new Date().toISOString() });
@@ -1442,7 +1444,7 @@ const routes = {
   },
   "GET /dashboard": async (q, req, res, s) => {
     if (!s) return redirect(res, "/signin");
-    if (!(await mine(s.email)).length) return redirect(res, "/start");
+    if (!(await hasDash(s))) return redirect(res, "/start");
     send(res, 200, readFileSync(new URL("dashboard.html", PAGES)), "text/html; charset=utf-8");
   },
   "GET /signin": async (q, req, res, s) => {
@@ -1575,8 +1577,7 @@ const routes = {
     if (!s) return send(res, 200, { signedIn: false, app: appReady() });
     const [list, gu, a, cf, rs, fly, conn, claude, flow] = await Promise.all([mine(s.email), ghUser(s.login), acct(s.email), cfs.get(s.email), resends.get(s.email), flyOf(s.email), claudeOf(s.email), mcpServer.claude(s.email), flows.get(s.email).then(flowView)]);
     const inst = list[0], dead = !!a.flyDead;
-    // Their own sites, or ones shared with them or they're invited to: /start offers Cancel back to the dashboard.
-    const hasSites = !!list.length || (await sharedWith(s.email)).length > 0 || (await invitedAs(s.login)).length > 0;
+    const hasSites = await hasDash(s, list); // /start offers Cancel back to the dashboard
     send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!gu, installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), hasSites, claudeAccount: !!conn, cloudflare: accountLabel(cf?.accountName), resend: rs?.label ?? null, fly: !!fly && !dead, flyDead: dead, claudeSignIn: !!conn, cloudflareTokenUrl: TOKEN_URL, claude, billing: PAID ? { ours: conn === "ak", credit: a.credit ?? 0, month: a.month?.m === new Date().toISOString().slice(0, 7) ? a.month.spent : 0, free: !a.freeGiven && FREE, topups: TOPUPS } : null, anymcp: (a.anymcp ?? []).length > 0, events: eventsUrl(s.email), flow });
   },
   "POST /cloud/feedback/send": async (q, req, res, s, b) => {

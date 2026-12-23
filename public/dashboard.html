@@ -187,23 +187,27 @@ async function aiRows() {
 async function render(note) {
   const me = await api("me").catch(() => ({}));
   if (!me.signedIn) return location.replace("/signin");
-  if (me.flyDead) return location.replace("/start?reconnect=fly"); // Fly rejected our sign-in: connect it again (spec 35)
+  if (me.flyDead && me.instance) return location.replace("/start?reconnect=fly"); // Fly rejected our sign-in: connect it again (spec 35)
   listen(me.events);
-  document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><button type="button" id="out">${ICON.out}Sign out</button><button type="button" id="del" aria-disabled="true" title="Delete all your sites first, then you can delete your account.">${ICON.del}Delete account</button></div></details>`;
+  document.getElementById("who").innerHTML = `<details class="acct-menu"><summary aria-label="Account: ${esc(me.login)}"><span aria-hidden="true">${esc(me.login.slice(0, 1).toUpperCase())}</span><img src="https://github.com/${encodeURIComponent(me.login)}.png?size=64" alt="" onerror="this.remove()"></summary><div><span>Signed in as ${esc(me.login)}</span><a href="/start">${ICON.add}Add a site</a><button type="button" id="out">${ICON.out}Sign out</button><button type="button" id="del"${me.instance ? ` aria-disabled="true" title="Delete all your sites first, then you can delete your account."` : ""}>${ICON.del}Delete account</button></div></details>`;
   document.getElementById("out").onclick = () => api("logout", {}).then(() => location.reload());
-  document.getElementById("del").onclick = () => say("Delete all your sites first, then you can delete your account.");
+  document.getElementById("del").onclick = async () => {
+    if (me.instance) return say("Delete all your sites first, then you can delete your account.");
+    if (!await ask("Delete your Agent Keyboard account? We delete your Claude connector and the Fly, Cloudflare, Resend and GitHub tokens we keep, everything else we store about you, and sign you out. This can't be undone. Your repos and your Fly, Cloudflare and GitHub accounts stay (uninstall the Agent Keyboard GitHub App on GitHub if you like).")) return;
+    api("account/delete", {}).then(async (r) => { if (r.warning) await say(r.warning); location.reload(); }, (e) => say(e.message));
+  };
   document.getElementById("acts").innerHTML = `<a class="btn round" href="/start" title="Add a site" aria-label="Add a site">${ICON.add}</a>`;
   let list;
   let latest;
   let shared;
   let invited;
   try { ({ instances: list, shared = [], invited = [], latest } = await api("instances")); } catch (e) { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (!list.length && !shared.length && !invited.length) return location.replace("/start");
+  const none = !list.length && !shared.length && !invited.length; // here for their connected AIs, or just deleted the last site
   // Only sites shared with them (a teammate): those are the page; Cloudflare only matters once they add their own.
-  document.querySelector(".headrow h1").textContent = list.length ? "Your sites" : "Shared with you";
+  document.querySelector(".headrow h1").textContent = list.length || none ? "Your sites" : "Shared with you";
   // The card's title is the site's address: the custom domain once active, else Pages, else the repo's own domain.
   const host = (i) => (i.fly?.state === "live" ? i.fly.live : i.host?.live ? i.host.live : i.pages?.state === "live" ? (i.customDomain?.status === "active" ? i.customDomain.host : i.pages.live) : i.starter ? i.url : i.domain).replace("https://", "");
-  $app.innerHTML = (note ? `<p class="note">${esc(note)}</p>` : "") + (me.cloudflare || !list.length ? "" : cfForm(me)) + list.map((i) => {
+  $app.innerHTML = (note ? `<p class="note">${esc(note)}</p>` : "") + (none ? `<div class="card"><p>No sites yet.</p><div class="row"><a class="btn" href="/start">Set up a site</a></div></div>` : "") + (me.cloudflare || !list.length ? "" : cfForm(me)) + list.map((i) => {
     const behind = latest ? i.version !== latest : null, bad = !["running", "warm", "cold", "checking"].includes(i.status);
     return `
     <div class="card inst" data-id="${esc(i.id)}" data-adv="${esc(`${i.id}@${i.createdAt}`)}">
