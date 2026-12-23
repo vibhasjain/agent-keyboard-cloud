@@ -146,11 +146,11 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     if (path === "/oauth/authorize" && (req.method === "GET" || req.method === "POST")) {
       const p = req.method === "GET" ? Object.fromEntries(u.searchParams) : await read(req, 1e4);
       const c = typeof p.client_id === "string" && (await clients.get(p.client_id));
-      if (!c || !c.redirect_uris.includes(p.redirect_uri)) return (send(res, 400, "Unknown app or redirect address. Remove the connector in Claude and add it again.", "text/plain; charset=utf-8"), true);
+      if (!c || !c.redirect_uris.includes(p.redirect_uri)) return (send(res, 400, "Unknown app or redirect address. Remove the Agent Keyboard connector in the app you're connecting, then add it again.", "text/plain; charset=utf-8"), true);
       if (p.response_type && p.response_type !== "code" || p.code_challenge_method !== "S256" || !p.code_challenge) return (redirect(res, back(p, { error: "invalid_request", error_description: "PKCE S256 required", state: p.state })), true);
       if (!s || !(await ghUser(s.login))) return (redirect(res, `/cloud/github/login?next=${encodeURIComponent(`/oauth/authorize?${new URLSearchParams({ ...p, response_type: "code" })}`)}`), true);
       if (req.method === "GET") return (consent(res, p, s, c), true);
-      if (p.csrf !== mac(`${s.login} ${p.client_id} ${p.redirect_uri} ${p.code_challenge}`)) return (send(res, 403, "This page expired. Start again from Claude.", "text/plain; charset=utf-8"), true);
+      if (p.csrf !== mac(`${s.login} ${p.client_id} ${p.redirect_uri} ${p.code_challenge}`)) return (send(res, 403, "This page expired. Start again from the app you're connecting.", "text/plain; charset=utf-8"), true);
       if (p.deny) return (redirect(res, back(p, { error: "access_denied", state: p.state })), true);
       const code = randomBytes(32).toString("base64url");
       await codes.put(sha(code), { client: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, login: s.login, email: s.email, exp: Date.now() + CODE_TTL });
