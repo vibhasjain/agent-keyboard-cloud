@@ -107,23 +107,32 @@ export function sprites({ sprites_api, sprites_token }) {
         ws.onclose = () => (clearTimeout(t), reject(new Error(`detach on ${name}: closed before the session started`)));
       });
     },
-    /** Run `bash -lc script` on the Sprite. Returns { out, code }; throws on a non-zero exit. */
+    /** Run `bash -lc script` on the Sprite. Returns { out, code }; throws on a non-zero exit. Over the WebSocket, not
+     *  POST /exec: Sprites 2 cuts a POST off after 30 s ("exec_timeout"), which failed xiaochen.dev's updates (2026-12-23). */
     async exec(name, script, { timeoutMs = 15 * 60_000 } = {}) {
       const q = new URLSearchParams([["cmd", "bash"], ["cmd", "-lc"], ["cmd", script]]);
-      const res = await fetch(`${sprites_api}/sprites/${name}/exec?${q}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${sprites_token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) await json(res, `sprites exec ${name}`);
-      // The body is framed: 0x01 stdout / 0x02 stderr markers, then 0x03 <exit code> at the end.
-      let buf = Buffer.from(await res.arrayBuffer());
-      let code = null;
-      if (buf.length >= 2 && buf[buf.length - 2] === 3) {
-        code = buf[buf.length - 1];
-        buf = buf.subarray(0, -2);
-      }
-      const out = Buffer.from(buf.filter((b) => b !== 1 && b !== 2))
+      const ws = new WebSocket(`${sprites_api.replace(/^http/, "ws")}/sprites/${name}/exec?${q}`, { headers: { Authorization: `Bearer ${sprites_token}` } });
+      ws.binaryType = "arraybuffer";
+      let opened = false;
+      const chunks = [];
+      const code = await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`exec on ${name}: no result after ${timeoutMs / 1e3} s`)), timeoutMs);
+        const fail = (why) => (clearTimeout(t), reject(new Error(`exec on ${name}: ${why}`)));
+        ws.onopen = () => { opened = true; };
+        // Binary frames: 0x01 stdout / 0x02 stderr, then 0x03 <exit code>. Text frames are session info.
+        ws.onmessage = ({ data }) => {
+          if (typeof data === "string") return;
+          const b = Buffer.from(data);
+          if (b[0] === 3) (clearTimeout(t), resolve(b[1]));
+          else chunks.push(b.subarray(1));
+        };
+        ws.onerror = (e) => fail(e.message || "websocket error");
+        ws.onclose = () => fail("connection closed before it finished");
+      }).catch(async (e) => {
+        if (!opened) await call("GET", `/sprites/${name}`); // a refused handshake hides why (401, 404, 429): this throws it
+        throw e;
+      }).finally(() => ws.close());
+      const out = Buffer.concat(chunks)
         .toString("utf8")
         .split("\n")
         .filter((l) => !l.includes("bind: warning: line editing not enabled"))

@@ -812,14 +812,16 @@ async function syncDomain(id, c, origin) {
 
 // ---- dashboard actions ----
 const INSTALL = `curl -fsSL https://raw.githubusercontent.com/vibhasjain/agent-keyboard/${REF}/server/sprite-install.sh -o ~/sprite-install.sh && AK_REF=${REF} bash ~/sprite-install.sh`;
-// The version a Sprite runs = the last commits touching server/ and widget/ at REF (site/ changes don't count).
+// The version a Sprite runs = a hash of what server/ and widget/ hold at REF, so only a change to what it installs counts
+// (not site/, nor server/tla/, whose models it never runs).
 let latestCache = { at: 0, v: null };
 async function latest() {
   if (Date.now() - latestCache.at < 600e3) return latestCache.v;
   const shas = await Promise.all(["server", "widget"].map(async (path) => {
-    const r = await fetch(`https://api.github.com/repos/vibhasjain/agent-keyboard/commits?sha=${REF}&path=${path}&per_page=1`, { headers: { "User-Agent": "agent-keyboard-cloud" } });
+    const r = await fetch(`https://api.github.com/repos/vibhasjain/agent-keyboard/git/trees/${REF}:${path}`, { headers: { "User-Agent": "agent-keyboard-cloud" } });
     if (!r.ok) throw new Error(`github ${r.status}`);
-    return (await r.json())[0].sha.slice(0, 7);
+    const files = (await r.json()).tree.filter((f) => !(path === "server" && f.path === "tla"));
+    return sha(files.map((f) => `${f.path} ${f.sha}`).join("\n")).slice(0, 7);
   }));
   latestCache = { at: Date.now(), v: shas.join("+") };
   return latestCache.v;
