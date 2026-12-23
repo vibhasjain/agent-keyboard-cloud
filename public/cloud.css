@@ -83,3 +83,5 @@ summary.r{ list-style:none; } summary.r::-webkit-details-marker{ display:none; }
 .ask{ margin:auto; max-width:420px; background:var(--bg-2); color:var(--ink); border:1px solid var(--rule-2); border-radius:14px; padding:22px; font:15px/1.5 var(--sans); } .ask::backdrop{ background:rgba(0,0,0,.6); }
 .ask p{ margin:0 0 18px; white-space:pre-line; } .ask form{ display:flex; justify-content:flex-end; gap:10px; }
 .shared-h{ margin:40px 0 14px; font-weight:500; letter-spacing:-.025em; font-size:clamp(30px,5vw,42px); line-height:1.1; }
+/* what an approval will do (spec 47) */
+.facts{ margin:0 0 6px; padding-left:20px; color:var(--ink-2); } .facts li{ margin:8px 0; overflow-wrap:anywhere; } .result{ overflow-wrap:anywhere; }

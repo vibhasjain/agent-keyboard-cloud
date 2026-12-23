@@ -7,7 +7,7 @@ begin
     'cloud_instances', 'cloud_users', 'cloud_cloudflare', 'cloud_resend', 'cloud_accounts', 'cloud_feedback',
     'cloud_flows', 'cloud_switches', 'cloud_states', 'cloud_revs', 'cloud_locks',
     'cloud_mcp_clients', 'cloud_mcp_access', 'cloud_mcp_refresh', 'cloud_mcp_sites', 'cloud_mcp_users',
-    'cloud_mcp_codes', 'cloud_mcp_sent', 'cloud_mcp_bar', 'cloud_mcp_keys', 'cloud_mcp_grants', 'cloud_telegram'
+    'cloud_mcp_codes', 'cloud_mcp_sent', 'cloud_mcp_bar', 'cloud_mcp_keys', 'cloud_mcp_grants', 'cloud_telegram', 'cloud_approvals'
   ] loop
     execute format('create table if not exists public.%I (id text primary key, email text, data jsonb, sealed text, v int not null default 0, exp bigint, at timestamptz not null default now())', t);
     execute format('alter table public.%I enable row level security', t);

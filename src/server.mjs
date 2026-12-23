@@ -13,6 +13,7 @@ import { claudeLoginFinish, claudeLoginStart } from "./claude.mjs";
 import { mint, pollClaim, register, sprites, whenDead } from "./fly.mjs";
 import { addCollaborator, appReady, renameRepo, setRepoVisibility, transferRepo, deployKeysOff, authorizeUrl, canPush, removeCollaborator, createdFromManifest, githubUser, installationPage, installUrl, loadApp, manifest, refreshUser, signIn, userRepos } from "./githubapp.mjs";
 import { mcp } from "./mcp.mjs";
+import { APPROVE, approvals } from "./approvals.mjs";
 import { telegram } from "./telegram.mjs";
 import { store } from "./db.mjs";
 import { importFiles } from "./migrate.mjs";
@@ -1234,6 +1235,7 @@ function importReport(r, origin) {
     (r.envNames?.length ? ` Paste these values again by asking the bar: ${r.envNames.join(", ")}.` : "");
 }
 const page = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/cloud/cloud.css"></head><body><div class="wrap"><main class="card">${inner}</main></div></body></html>`;
+const SIGN_OUT = `<button class="btn" onclick="fetch('/cloud/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(()=>location.reload())">Sign out</button>`;
 const joinPage = (res, inner) => send(res, 200, page("Join a site on Agent Keyboard", inner), "text/html; charset=utf-8");
 /** Joins a team (spec 40): they must be able to push to the repo. `still(c)` runs inside the update, so two tabs join only once. */
 async function joinTeam(res, s, found, id, back, still) {
@@ -1289,7 +1291,7 @@ async function siteMcp(inst, talk, manage) {
   }
   await patch(inst.id, { mcp });
   const cfg = JSON.stringify({ mcpServers: { "agent-keyboard": { type: "http", url: `${mcp && (await api.gateway(mcp.connection))}/mcp` } } });
-  const note = `${MCP_NOTE} You have the agent-keyboard MCP tools when the site's owner sends a message (not for teammates): use them ${[talk && "to read the owner's other Agent Keyboard sites' conversations and to ask those sites' agents for changes (send_message)", manage && "to manage the owner's sites, this one included (restart, update, delete, domains, teammates; confirm destructive steps first)"].filter(Boolean).join(", and ")}. Never send anyone an Agent Keyboard sign-in link. (Connecting other MCP servers for the owner is fine: use the bar's own MCP sign-in.)`;
+  const note = `${MCP_NOTE} You have the agent-keyboard MCP tools when the site's owner sends a message (not for teammates): use them ${[talk && "to read the owner's other Agent Keyboard sites' conversations and to ask those sites' agents for changes (send_message)", manage && "to manage the owner's sites, this one included (restart, update, delete, domains, teammates; the serious ones wait for the owner's Approve on a link you give them)"].filter(Boolean).join(", and ")}. Never send anyone an Agent Keyboard sign-in link. (Connecting other MCP servers for the owner is fine: use the bar's own MCP sign-in.)`;
   await api.exec(inst.id, [
     `mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md && sed -i '/${MCP_NOTE}/d' ~/.claude/CLAUDE.md`,
     on ? `printf '%s\n' ${shq(cfg)} > ~/ak-mcp.json && printf '\n%s\n' ${shq(note)} >> ~/.claude/CLAUDE.md` : "rm -f ~/ak-mcp.json",
@@ -1453,7 +1455,7 @@ const routes = {
     send(res, 200, readFileSync(new URL("dashboard.html", PAGES)), "text/html; charset=utf-8");
   },
   "GET /signin": async (q, req, res, s) => {
-    const join = /^\/cloud\/join\/[\w-]{20,}$/.test(q.get("next") ?? "") && q.get("next");
+    const join = /^\/cloud\/(join|approve)\/[\w-]{20,}$/.test(q.get("next") ?? "") && q.get("next");
     if (s && (await ghUser(s.login))) return redirect(res, join || (["start", "settings"].includes(q.get("next")) ? `/${q.get("next")}` : "/dashboard"));
     send(res, 200, readFileSync(new URL("signin.html", PAGES)), "text/html; charset=utf-8");
   },
@@ -1524,7 +1526,7 @@ const routes = {
     if (!appReady()) return send(res, 503, { error: "GitHub App not set up yet" });
     const state = randomBytes(16).toString("hex");
     const n = q.get("next") ?? "";
-    await states.put(state, { next: n === "dashboard" || n === "settings" || n.startsWith("/oauth/authorize?") || n === "/anymcp" || /^\/cloud\/join\/[\w-]{20,}$/.test(n) ? n : "start", exp: Date.now() + 3600e3 });
+    await states.put(state, { next: n === "dashboard" || n === "settings" || n.startsWith("/oauth/authorize?") || n === "/anymcp" || /^\/cloud\/(join|approve)\/[\w-]{20,}$/.test(n) ? n : "start", exp: Date.now() + 3600e3 });
     redirect(res, authorizeUrl(state));
   },
   // OAuth callback, and the App's post-install redirect (which also carries a code).
@@ -1743,7 +1745,7 @@ const routes = {
     const a = await accts.get(s.email);
     let warning = null;
     if (a?.claude && a.assertion) await mint(a.assertion).then((c) => sprites(c).removeConnection(a.claude)).catch((e) => { if (e.status !== 404) warning = "We couldn't remove the Agent Keyboard Claude connector from your Fly account. Delete it there yourself."; });
-    await Promise.all([flows.del(s.email), switches.del(s.email), accts.del(s.email), cfs.del(s.email), resends.del(s.email), users.del(s.login), revs.del(s.email), mcpServer.forget(s.login, s.email)]);
+    await Promise.all([flows.del(s.email), switches.del(s.email), accts.del(s.email), cfs.del(s.email), resends.del(s.email), users.del(s.login), revs.del(s.email), mcpServer.forget(s.login, s.email), approve.forget(s.email)]);
     res.setHeader("Set-Cookie", `akc=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
     send(res, 200, { ok: true, warning });
   },
@@ -1777,6 +1779,7 @@ const routes = {
 
 // Every page and /cloud/ API route. The MCP server calls this too, with the session its access token stands for.
 async function dispatch(req, res, u, s, b) {
+    if (APPROVE.test(u.pathname)) return await approve.route(req, res, u, s, b);
     // Open the site already signed in to the bar: a single-use magic-link token the widget
     // redeems from #ak_handoff= (the same handoff sandboxes use).
     const o = u.pathname.match(/^\/cloud\/open\/([\w-]+)$/);
@@ -1821,7 +1824,7 @@ async function dispatch(req, res, u, s, b) {
       if (!join || join.exp < Date.now() || !found.team?.some((t) => t.id === join.id)) return send(res, 410, "This invite link was already used or has expired. Ask whoever invited you for a new one.", "text/plain; charset=utf-8");
       if (!s) return redirect(res, `/signin?next=${encodeURIComponent(u.pathname)}`);
       const me = await githubUser(s.login);
-      if (me?.id !== join.id) return joinPage(res, `<p>This invite is for <b>@${escH(join.login)}</b>, and you're signed in as <b>@${escH(s.login)}</b>.</p><p>Sign out, then open the link again and sign in to GitHub as @${escH(join.login)}.</p><div class="row"><button class="btn" onclick="fetch('/cloud/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button></div>`);
+      if (me?.id !== join.id) return joinPage(res, `<p>This invite is for <b>@${escH(join.login)}</b>, and you're signed in as <b>@${escH(s.login)}</b>.</p><p>Sign out, then open the link again and sign in to GitHub as @${escH(join.login)}.</p><div class="row">${SIGN_OUT}</div>`);
       return joinTeam(res, s, found, join.id, u.pathname, (c) => !!c.joins?.[h]);
     }
     // The same join from the invitee's dashboard, where a pending invite is listed by their GitHub login: no link needed.
@@ -1879,6 +1882,7 @@ async function dispatch(req, res, u, s, b) {
       if (m[2] === "visibility") {
         const v = b?.visibility;
         if (v !== "public" && v !== "private") return send(res, 400, { error: "Choose public or private" });
+        if (s.ai && v === "public") return approve.hold(res, s, inst, "visibility", { visibility: v }, `Make ${inst.repo} public?`, ["Anyone will be able to see the code and its whole history, including things deleted since.", "Check first that it has no keys, passwords or personal data in it."]);
         const now = await setRepoVisibility(inst.repo, v).catch((e) => Promise.reject([403, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to make ${inst.repo} ${v} (${e.message.replace(/^github [^:]+: /, "")}). An organisation may block it; change it on GitHub (Settings → General → Danger Zone).`), { code: 400 }) : e));
         console.log("visibility", inst.id, inst.repo, now);
         return send(res, 200, { repo: inst.repo, visibility: now });
@@ -1891,6 +1895,7 @@ async function dispatch(req, res, u, s, b) {
           await fresh(inst.login);
           const gu = await ghUser(inst.login);
           if (!gu) return send(res, 400, { error: "Your GitHub sign-in expired. Sign in again at agentkeyboard.com/dashboard, then try again." });
+          if (s.ai && owner.toLowerCase() !== from.split("/")[0].toLowerCase()) return approve.hold(res, s, inst, "transfer", { owner }, `Move ${from} to ${owner}?`, [`${owner} will own the code and decide who can change it. Getting it back takes another transfer, from them.`, "Old GitHub links forward to the new address.", "The site's agent restarts, which cuts off anything it's doing."]);
           // Already there: nothing moves, but SITES is rewritten and the bar restarted (repairs a half-finished move).
           to = owner.toLowerCase() === from.split("/")[0].toLowerCase() ? from : await transferRepo(gu.token, from, owner).catch((e) => Promise.reject([403, 404, 422].includes(e.status) ? Object.assign(new Error(`GitHub refused to move ${from} to ${owner} (${e.message.replace(/^github [^:]+: /, "")}). You must be able to create repos in ${owner}, and it can't already have a repo named ${from.split("/")[1]}. Or transfer it on GitHub (Settings → General → Transfer ownership), then tell us.`), { code: 400 }) : e));
         } else {
@@ -1935,6 +1940,7 @@ async function dispatch(req, res, u, s, b) {
         }
         const gu = await githubUser(login);
         if (!gu) return send(res, 400, { error: `There's no GitHub user @${login}` });
+        if (s.ai) return approve.hold(res, s, inst, "invite", { github: gu.login, ...(typeof b?.review === "boolean" ? { review: b.review } : {}) }, `Invite @${gu.login} to ${inst.customDomain?.host ?? inst.siteId}?`, [`They get write access to ${inst.repo} on GitHub: they can change the code and the live site, with or without the bar.`, ...(b?.review === true ? ["Changes they ask for in the bar need a review before going live."] : [])]);
         const added = (await canPush(inst.repo, gu.login)) ? "added" : await addCollaborator(inst.repo, gu.login);
         if (added === "denied") return send(res, 400, { error: `Agent Keyboard can't add people to ${inst.repo}. Ask an admin of ${inst.repo.split("/")[0]} to give @${gu.login} write access, then invite them again.` });
         const token = randomBytes(24).toString("base64url"), now = Date.now();
@@ -1979,7 +1985,8 @@ async function dispatch(req, res, u, s, b) {
         if (m[2] === "domain-check") return send(res, 200, { domains: found });
         const d = found[0];
         if (!d?.registrable) return send(res, 400, { error: d?.note ?? `Cloudflare didn't answer for ${names[0]}.` });
-        if (String(b.price ?? "") !== d.price) return send(res, 409, { error: `The price is now ${d.price} (renews at ${d.renews}). Show the user this price and ask again.` });
+        if (String(b.price ?? "") !== d.price) return send(res, 409, { error: `The price is now ${d.price} (renews at ${d.renews}). Nothing was bought. Ask again at the new price.` });
+        if (s.ai) return approve.hold(res, s, inst, "domain-buy", { domain: d.name, price: d.price }, `Buy ${d.name} for ${d.price}?`, ["Charged to the card on your Cloudflare account. It can't be refunded.", `Renews at ${d.renews}.`, `Your site ${inst.siteId} will use it as its address.`]);
         let state;
         try { state = await registerDomain(token, c.accountId, d.name); } catch (e) {
           // A 4xx means nothing was bought (no card, contact or agreement yet, or not allowed); otherwise we can't tell.
@@ -2018,6 +2025,10 @@ async function dispatch(req, res, u, s, b) {
         setupPages(inst.id, gu.token, c);
         return send(res, 200, { ok: true });
       }
+      if (s.ai && m[2] === "delete") {
+        const off = b?.offline === true && !!inst.pages?.created;
+        return approve.hold(res, s, inst, "delete", off ? { offline: true } : {}, `Delete ${inst.customDomain?.host ?? inst.siteId}?`, ["Its agent, conversations and notes are deleted. This can't be undone.", off ? "The website goes offline: its Cloudflare Pages project is deleted too." : "The website stays up.", `The code stays in ${inst.repo}.`]);
+      }
       const warnings = await act(inst, m[2], s, b);
       return send(res, 200, { ok: true, ...(warnings?.length ? { warning: warnings.join(" ") } : {}) });
     }
@@ -2027,9 +2038,10 @@ async function dispatch(req, res, u, s, b) {
 }
 
 await importFiles({ db, DATA, open, tables: { insts, users, cfs, resends, accts, feedbacks } });
+const approve = approvals({ db, BASE, send, redirect, find, ghUser, dispatch, page, escH, signOut: SIGN_OUT });
 const mcpServer = await mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, redirect, mac, find, supabase });
 const telegramRoute = telegram({ db, env, BASE, supabase, send, bySpriteKey, find, toSite, anymcpBot: mcpServer.anymcpBot, spritesOf: async (inst) => sprites(await mint(open(inst.assertion))) }); // specs 41, 42
-every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), ...mcpServer.tables].map((t) => t.purge())));
+every("purge", 3600e3, () => Promise.all([states, flows, switches, db.table("cloud_locks"), db.table("cloud_telegram"), approve.table, ...mcpServer.tables].map((t) => t.purge())));
 createServer(async (req, res) => {
   const u = new URL(req.url, BASE);
   const s = session(req);
