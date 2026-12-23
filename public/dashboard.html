@@ -194,7 +194,8 @@ async function aiRows() {
 
 // The card's title is the site's address: the custom domain once active, else Pages, else the repo's own domain.
 const hostOf = (i) => (i.fly?.state === "live" ? i.fly.live : i.host?.live ? i.host.live : i.pages?.state === "live" ? (i.customDomain?.status === "active" ? i.customDomain.host : i.pages.live) : i.starter ? i.url : i.domain).replace("https://", "");
-const down = (i) => !["running", "warm", "cold", "checking", "reconnect Fly"].includes(i.status);
+const asleep = (i) => ["warm", "cold", "suspended"].includes(i.status); // idle: Fly pauses it, the next message wakes it
+const down = (i) => !asleep(i) && !["running", "checking", "reconnect Fly"].includes(i.status);
 const tagless = (i) => !(i.starter || i.tagPath || held(i) || i.asking); // the bar isn't on the site yet
 // One plain status per site: [dot, words].
 function state(i) {
@@ -243,7 +244,7 @@ function site(i, me, latest) {
     ${group("Updates", toggle("autoupdate", "Update automatically", "Installs each new Agent Keyboard version when no job is running, and tells the site's agent what's new.", i.autoUpdate !== false)
       + (latest ? `<div class="r">${text(behind ? "Update available" : "Up to date")}${behind ? `<button class="btn ghost" data-a="update">Update now</button>` : ""}</div>` : ""))}
     ${group("This site", `<button type="button" class="r" data-a="restart">${text("Restart", "Only needed if the bar is stuck")}</button>`
-      + more("tech", "Technical details", "", `<div class="meta">Sprite <b>${esc(i.id)}</b> · ${esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : i.fly?.state === "live" ? " · Fly" : i.host?.state === "live" ? ` · ${esc(HOSTS[i.host.kind])}` : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>${i.migrate?.state === "skipped" ? moved(i) : ""}`)
+      + more("tech", "Technical details", "", `<div class="meta">Sprite <b>${esc(i.id)}</b> · ${asleep(i) ? "asleep (wakes on the next message)" : esc(i.status)} · version ${esc(i.version ?? i.ref)} · since ${esc(i.createdAt.slice(0, 10))}${i.pages?.state === "live" ? " · Cloudflare Pages · sandboxes on" : i.fly?.state === "live" ? " · Fly" : i.host?.state === "live" ? ` · ${esc(HOSTS[i.host.kind])}` : ""}${i.tagPath ? ` · bar in ${esc(i.tagPath)}` : ""}</div>${i.migrate?.state === "skipped" ? moved(i) : ""}`)
       + `<button type="button" class="r red" data-a="delete">${text("Delete site", "Your repo and its code stay")}</button>`)}
   </div>`;
 }
