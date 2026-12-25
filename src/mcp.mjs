@@ -106,6 +106,9 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   // gets an empty error even though the message went through. Longer waits continue in get_reply.
   const WAIT = 20e3;
   const HOLD = 2 * 3600e3; // how long a message stays held once we can't tell whether it's dealt with (holds())
+  // Sites messaging each other (spec 45): the most a minute per account, an hour between two sites, and hops without the user.
+  const LIMITS = { minute: 10, pair: 30, hops: 5 };
+  const pass = (inst, claims) => signed(kid, jwkPriv, { iss: BASE, aud: inst.url.replace(/\/$/, ""), iat: now(), exp: now() + 300, ...claims });
 
   const json = (res, code, body, headers = {}) => (res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", ...CORS, ...headers }), res.end(JSON.stringify(body)));
   async function issue(grant) {
@@ -220,6 +223,8 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       }
       return (json(res, 200, {}), true);
     }
+
+    if (req.method === "POST" && (path === "/cloud/talk/pass" || path === "/cloud/talk/hold")) return (await talk(req, res, path.slice(12)), true);
 
     if (path === "/mcp") {
       const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
@@ -339,11 +344,13 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     return new Blob([b], { type: m?.[1] ?? "image/jpeg" });
   }
   // Wait up to `ms` for a job's reply, then describe where it is.
+  // `wait` makes the bar's server hold the request until the reply is in; one too old for it answers at once, so ask again every 2.5 s.
   async function reply(inst, job, ms) {
     const end = Date.now() + ms, still = (j) => `Still working${j?.status === "queued" ? " (queued behind another request)" : j?.status_line?.detail ? `: ${j.status_line.detail}` : ""}. Call get_reply with site ${inst.id} and job ${job} to keep waiting.`;
-    for (; ; await new Promise((r) => setTimeout(r, Math.min(2500, Math.max(0, end - Date.now()))))) {
+    for (let at; ; await new Promise((r) => setTimeout(r, Math.min(Math.max(0, at + 2500 - Date.now()), Math.max(0, end - Date.now()))))) {
+      at = Date.now();
       // Each poll gets only the time left (a slow or sleeping Sprite must not hold the call past the proxies).
-      const j = await bar(inst, `/jobs/${encodeURIComponent(job)}`, { signal: AbortSignal.timeout(Math.max(1500, end - Date.now())) })
+      const j = await bar(inst, `/jobs/${encodeURIComponent(job)}?wait=${Math.max(0, Math.floor((end - at) / 1000) - 1)}`, { signal: AbortSignal.timeout(Math.max(1500, end - at)) })
         .catch((e) => (e.name === "TimeoutError" ? undefined : e.status === 404 ? null : Promise.reject(e)));
       if (j === undefined) return still();
       if (!j) return `Job ${job} isn't tracked any more (finished jobs are kept 15 minutes). Call read_conversation for the reply.`;
@@ -364,7 +371,17 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
   // Spec 47: a message from an agent that may not manage sites (its teammates can steer it) mustn't get another agent to do it.
   // Such a message is written down before it's sent, as { hold: the receiving site, job, exp } in cloud_mcp_sent; while that site's
   // agent works on it, its manage tools are refused and the messages it sends are held too. Model: agent-keyboard's server/tla/Relay.tla.
+  // A message a site sent directly (spec 45) has `talk` instead of `job`: its own id, which the holding site looks up in its saved
+  // messages, so a restart doesn't lose it.
   async function holds([id, h]) {
+    if (h.talk) {
+      const inst = await find(h.hold);
+      const st = inst && (await fetch(`${inst.url}/talk/state/${h.talk}`, { headers: { Authorization: `Bearer ${pass(inst, { scope: "state" })}` }, redirect: "error", signal: AbortSignal.timeout(8e3) })
+        .then(async (r) => (r.ok ? (await r.json()).status : r.status === 404 ? "unknown" : null)).catch(() => null));
+      if (!inst || st === "done" || (st === "unknown" && Date.now() > h.upto)) return (await sent.del(id), false);
+      if (st === "queued" || st === "running") await sent.put(id, { ...h, exp: Date.now() + HOLD });
+      return st !== "queued" && st !== "unknown"; // unknown: it never got there, and a site saves a message before it works on it
+    }
     if (!h.job || h.lost) return true; // still being delivered, or a restart (ours or the site's) lost track of it: until it expires
     const inst = await find(h.hold);
     const j = inst && (await bar(inst, `/jobs/${encodeURIComponent(h.job)}`, { signal: AbortSignal.timeout(8e3) }).catch((e) => (e.status === 404 ? { status: "interrupted" } : null)));
@@ -374,6 +391,39 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     return j?.status !== "queued";
   }
   async function onHold(site) { return (await Promise.all((await sent.rows(`data->>hold=eq.${encodeURIComponent(site)}`)).map(holds))).some(Boolean); }
+
+  // ---- sites message each other directly (spec 45): we only say who may start, and sign a pass. Replies never come here. ----
+  // halo's server/src/talk.ts is the other half; model: its server/tla/Talk.tla.
+  /** Every message is a paid turn, so two agents can't keep each other going: throws past a limit, else counts this one. */
+  async function limit(email, from, to) {
+    const pair = [from, to].sort().join(" "), last = await sent.all(`data->>limit=eq.${encodeURIComponent(email)}`);
+    const refuse = (m) => { throw Object.assign(new Error(`${m} Nothing was sent. Tell the user instead of trying again.`), { status: 429 }); };
+    if (last.filter((x) => x.at > Date.now() - 60e3).length >= LIMITS.minute) refuse(`The user's sites sent each other ${LIMITS.minute} messages in the last minute, the most allowed.`);
+    if (last.filter((x) => x.pair === pair).length >= LIMITS.pair) refuse(`${from} and ${to} sent each other ${LIMITS.pair} messages in the last hour, the most allowed.`);
+    await sent.put(randomUUID(), { limit: email, pair, at: Date.now(), exp: Date.now() + 3600e3 });
+  }
+  async function talk(req, res, route) {
+    const tok = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1], g = tok && (await sites.get(sha(tok)));
+    const from = g && (await find(g.from)), perms = from?.email === g?.email && from ? await can(from) : null;
+    if (!perms?.talk && !(route === "hold" && perms?.manage)) return json(res, 403, { error: "This site's agent isn't allowed to start conversations with the user's other sites. They can turn it on in its settings on the dashboard." });
+    const b = await read(req, 1e4);
+    // A turn is about to start from another site's reply: that isn't the owner speaking, so it can't manage sites.
+    if (route === "hold") {
+      if (!/^out-[\w-]{1,60}$/.test(b.talk)) return json(res, 400, { error: "talk required" });
+      await sent.put(`hold.${from.id}.${b.talk}`, { hold: from.id, talk: b.talk, exp: Date.now() + HOLD, upto: Date.now() + 600e3 });
+      return json(res, 200, { ok: true });
+    }
+    const to = typeof b.to === "string" && (await find(b.to)), sb = typeof b.sandbox === "string" && /^[a-z0-9-]+$/.test(b.sandbox) ? b.sandbox : "", hop = Math.max(0, Math.trunc(Number(b.hop)) || 0) + 1;
+    if (!to?.url || to.email !== from.email) return json(res, 404, { error: `No site ${b.to}. Call list_sites.` });
+    if (to.id === from.id && !sb) return json(res, 400, { error: "That's this site. Do the change yourself; send_message is for the user's other sites." });
+    if (hop > LIMITS.hops) return json(res, 429, { error: `This has gone back and forth between sites ${LIMITS.hops} times without the user, the most allowed. Nothing was sent. Tell the user where it stands and let them decide.` });
+    try { await limit(from.email, from.id, to.id); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
+    const jti = randomUUID(), site = sb ? `${to.siteId}--sb-${sb}` : to.siteId;
+    // Written before the pass exists, so the other agent never works on it without the hold.
+    if (!perms.manage || (await onHold(from.id))) await sent.put(`hold.${to.id}.in-${jti}`, { hold: to.id, talk: `in-${jti}`, exp: Date.now() + HOLD, upto: Date.now() + 600e3 });
+    console.log("talk", from.id, "->", to.id, sb, `hop ${hop}`);
+    json(res, 200, { id: jti, url: to.url.replace(/\/$/, ""), site, hop, exp: Date.now() + 300e3, pass: pass(to, { scope: "talk", jti, sub: from.email, from: from.id, site, hop, reply: from.url.replace(/\/$/, "") }) });
+  }
 
   // ---- tools ----
   function tools(s, req, agent) {
@@ -582,6 +632,7 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
     }, async ({ site: id, message, photos = [], sandbox: sb }) => {
       if (agent && id === agent.from && !sb) throw new Error("That's this site. Do the change yourself; send_message is for the user's other sites.");
       const inst = await mine(id);
+      if (agent) await limit(s.email, agent.from, id);
       if (agent) message = `[from your ${agent.from} agent] ${message}`;
       const attachmentIds = [];
       for (const p of photos) {

@@ -232,7 +232,7 @@ const card = (i, me) => {
 };
 // Spec 47: what agents may do, in one place: a site's page has the switch for that site, Settings the one for all of them.
 const PERM = {
-  talk: ["Talk with your other sites' agents", "It can read their conversations and ask them for changes. Only on your messages, not teammates'."],
+  talk: ["Start conversations with your other sites' agents", "It can read their conversations and ask them for changes. Only on your messages, not teammates'. Any site can reply when asked, even with this off."],
   manage: ["Manage your sites", "Restart and update your sites, and manage their domains and teammates. Deleting or moving a site, making its code public, buying a domain and inviting someone wait for your OK."],
   auto: ["Update automatically", "Installs each new Agent Keyboard version when no job is running, and tells the site's agent what's new."],
 };
@@ -251,7 +251,7 @@ function trust(me) {
     + (busy.length || failed.length ? `<div class="in" role="status">${busy.length ? `<p class="small">Setting up ${busy.length === 1 ? esc(busy[0].host) : `${busy.length} sites`}…</p>` : ""}${failed.length ? `<p class="err">Couldn't reach ${names(failed.map(link))}. Anything you turned off is off already. The rest is tried again every hour.</p><div class="row"><button type="button" class="btn ghost" data-a="perm-retry">Try again now</button></div>` : ""}</div>` : "")
     + (out.length ? `<div class="in"><p class="small">${names(out.map(link))} can't manage your other sites, because ${out.length === 1 ? "it has" : "they have"} teammates.</p></div>` : "")
     + more("trusted-what", "What it allows", "", `<p class="small">It turns on:</p><ul class="facts small"><li>Agents read each other's conversations and ask each other for changes.</li><li>They restart and update your sites, and manage their domains and teammates.</li><li>Updates install automatically.</li><li>Your chat agent, if you use it, gets our news and can change your sites' settings to fit.</li></ul><p class="small">On or off, these always wait for your OK: deleting or moving a site, making its code public, buying a domain, inviting someone.</p><p class="small">Turning it off brings back the choices you had before.</p>`))
-    + (on ? "" : `${l.length ? `<h2 class="gh">Permissions for all your sites</h2><div class="g">${all("talk", "Talk with each other", "Your sites' agents can read each other's conversations and ask each other for changes.")}${all("manage", ...PERM.manage)}${all("auto", ...PERM.auto)}<div id="chatperm"></div></div>` : ""}`);
+    + (on ? "" : `${l.length ? `<h2 class="gh">Permissions for all your sites</h2><div class="g">${all("talk", "Start conversations with each other", "Your sites' agents can read each other's conversations and ask each other for changes. Any site can reply when asked, even with this off.")}${all("manage", ...PERM.manage)}${all("auto", ...PERM.auto)}<div id="chatperm"></div></div>` : ""}`);
 }
 // A site's settings page.
 function site(i, me, latest, trusted) {
@@ -262,7 +262,7 @@ function site(i, me, latest, trusted) {
     ${t ? `<div class="card">${t}</div>` : ""}
     ${live ? `<h2 class="gh">${i.pages?.state === "live" && !i.host && !i.fly ? "Domain" : "Hosting"}</h2><div class="g">${i.customDomain?.status === "active" && !i.host && !i.fly ? hosting(i, me) : `<div class="in">${hosting(i, me)}</div>`}</div>` : ""}
     <h2 class="gh">Teammates</h2><div class="g"><div class="in">${team(i)}</div></div>
-    ${group("What this site's agent can do", (trusted ? by("Talk with your other sites' agents") : toggle("mcp-talk", ...PERM.talk, i.can.talk))
+    ${group("What this site's agent can do", (trusted ? by(PERM.talk[0]) : toggle("mcp-talk", ...PERM.talk, i.can.talk))
       + (trusted && !hasTeam(i) ? by("Manage your sites") : toggle("mcp-manage", PERM.manage[0], (trusted ? "Trusted mode leaves this off for a site with teammates, because they can steer its agent. Turn it on only if you trust them with all your sites. " : "") + PERM.manage[1], i.can.manage))
       + (i.mail || (i.pages?.state === "live" && i.customDomain?.status === "active") ? mail(i, me) : ""))}
     ${group("Updates", (trusted ? by("Update automatically") : toggle("autoupdate", ...PERM.auto, i.can.auto))
