@@ -647,6 +647,10 @@ export async function mcp({ notify, BASE, db, ghUser, fresh, dispatch, send, red
       description: "Send the Agent Keyboard team a bug report or idea from the user. Draft it with them (a clear title, what happened, what they expected, the site if any), show it, and send after their Yes. They get an email with its id, and an update here when it's fixed or decided.",
       inputSchema: { title: z.string().min(1).max(120), body: z.string().min(1).max(20000), site: site.optional() },
     }, async ({ title, body, site: id }) => text(`Sent as ${(await call("POST", "/cloud/feedback/send", { title, body, site: id })).id}.`));
+    server.registerTool("list_feedback", { description: "The reports the user (or their sites' agents) sent the Agent Keyboard team, newest first: id, title, site, status (received, answered, done or declined) and our latest reply. Also how to check whether a send that failed or timed out arrived.", annotations: { readOnlyHint: true } }, async () => {
+      const { reports } = await call("GET", "/cloud/feedback/mine");
+      return text(reports.length ? reports : "No reports yet.");
+    });
     server.registerTool("site_keys", { description: "The names of a site's saved keys (its agent's env), never the values. Add one with a secret card (```secret NAME <site id>).", inputSchema: { site }, annotations: { readOnlyHint: true } }, async ({ site: id }) => {
       const inst = await mine(id), { env = [] } = await bar(inst, `/sites/${inst.siteId}/secrets`);
       return text(env.length ? env.join(", ") : `${id} has no saved keys.`);

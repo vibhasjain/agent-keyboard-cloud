@@ -850,15 +850,27 @@ async function feedback(req, res) {
 // A report from a site's agent, or (no instance) from the user's chat agent on /start or /dashboard (the send_feedback tool).
 async function fileReport(res, mine, f) {
   const day = new Date().toISOString().slice(0, 10);
-  if ((await feedbacks.all(`${mine}&at=gte.${day}`)).length >= 20) return send(res, 429, { error: "20 reports a day; try again tomorrow" });
+  const today = await feedbacks.all(`${mine}&at=gte.${day}`), again = today.find((r) => r.title === f.title && r.body === f.body);
+  if (again) return send(res, 200, { ok: true, id: again.id }); // a retry after a lost answer
+  if (today.length >= 20) return send(res, 429, { error: "20 reports a day; try again tomorrow" });
   const report = { id: `fb_${randomBytes(6).toString("hex")}`, at: new Date().toISOString(), ...f };
-  await feedbacks.put(report.id, { ...report, email: f.owner });
-  const r = await fetch(env.FEEDBACK_INBOX_URL ?? "https://agent-keyboard.fly.dev/sites/halo/feedback-inbox", {
-    method: "POST", headers: { "Content-Type": "application/json", "x-ak-feedback": env.FEEDBACK_INBOX_SECRET ?? "" }, body: JSON.stringify(report), signal: AbortSignal.timeout(20e3),
-  }).catch((e) => ({ ok: false, status: e.message }));
-  if (!r.ok) console.error("feedback inbox", report.id, r.status); // kept in cloud_feedback either way
-  send(res, 200, { ok: true, id: report.id });
+  await feedbacks.put(report.id, { ...report, email: f.owner, pending: true });
+  send(res, 200, { ok: true, id: report.id }); // saved; "feedback" below delivers it
 }
+// Delivers saved reports to halo's inbox, retrying each minute for a day: its server may be asleep or redeploying, and
+// takes longer to start than a sender waits. The inbox files an id once, so a repeat is harmless. Model: agent-keyboard's server/tla/Feedback.tla.
+every("feedback", 60e3, async () => {
+  for (const { email, pending, ...report } of await feedbacks.all(`data->>pending=eq.true&at=gte.${new Date(Date.now() - 864e5).toISOString()}`)) {
+    const r = await fetch(env.FEEDBACK_INBOX_URL ?? "https://agent-keyboard.fly.dev/sites/halo/feedback-inbox", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-ak-feedback": env.FEEDBACK_INBOX_SECRET ?? "" }, body: JSON.stringify(report), signal: AbortSignal.timeout(50e3),
+    }).catch((e) => ({ ok: false, status: e.message }));
+    if (r.ok) await feedbacks.update(report.id, (c) => c && { ...c, pending: undefined });
+    else console.error("feedback inbox", report.id, r.status);
+  }
+}, 5e3);
+// What a sender can look up: their reports, newest first, with where each stands and our latest reply.
+const reports = async (where) => (await feedbacks.all(`${where}&data->>title=not.is.null`)).reverse().slice(0, 50)
+  .map((r) => ({ id: r.id, title: r.title, site: r.site, sender: r.sender, sent: r.at, status: r.status ?? "received", reply: r.answer }));
 // News for users' anymcp chat agents: halo's admins POST {id, text}; it goes to everyone with the anymcp chat on. anymcp only
 // passes it to those who turned on "Let agentkeyboard.com message my agent", within its caps (1 a day, 4 in 30 days), and the
 // same id reaches a user once. A pushed turn only reads unless the user lets their agent act on news (pushAuto).
@@ -884,6 +896,8 @@ async function feedbackReply(req, res) {
   let f;
   try { f = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON body required" }); }
   const report = typeof f.id === "string" && /^fb_[0-9a-f]+$/.test(f.id) ? await feedbacks.get(f.id) : undefined;
+  if (report && typeof f.text === "string" && f.text.trim())
+    await feedbacks.update(f.id, (c) => c && { ...c, status: ["done", "declined"].includes(f.status) ? f.status : "answered", answer: { at: new Date().toISOString(), text: f.text.replace(/^Update on your Agent Keyboard report .*\n+/, "").slice(0, 4000) } });
   // From the chat agent: the update goes back to it as anymcp news (if the user turned that on; they're emailed either way).
   if (report?.login && !report.instance && typeof f.text === "string" && f.text.trim()) {
     mcpServer.push(report.login, `${f.id}.${Date.now()}`, `${f.text.slice(0, 1800)}\n\n(Agent Keyboard's reply to the user's report. Tell them; nothing to do unless they ask.)`, "reply");
@@ -1655,6 +1669,7 @@ const routes = {
     send(res, 200, { signedIn: true, login: s.login, email: s.email, github: !!gu, installUrl: appReady() ? installUrl("start") : null, instance: inst && pub(inst), hasSites, claudeAccount: !!conn, cloudflare: accountLabel(cf?.accountName), resend: rs?.label ?? null, fly: !!fly && !dead, flyDead: dead, claudeSignIn: !!conn, cloudflareTokenUrl: TOKEN_URL, claude, billing: PAID ? { ours: conn === "ak", credit: a.credit ?? 0, month: a.month?.m === new Date().toISOString().slice(0, 7) ? a.month.spent : 0, free: !a.freeGiven && FREE, topups: TOPUPS } : null, anymcp: (a.anymcp ?? []).length > 0, trusted: a.trusted ?? null, chatWas: a.chatWas ?? null,
       perms: list.map((i) => ({ id: i.id, host: (siteUrl(i) ?? i.siteId).replace("https://", ""), team: hasTeam(i), ...can(i, a), sync: !unsettled(i, a) ? null : i.sync?.error ? "failed" : "applying" })), events: eventsUrl(s.email), flow });
   },
+  "GET /cloud/feedback/mine": async (q, req, res, s) => (s ? send(res, 200, { reports: await reports(`data->>owner=eq.${encodeURIComponent(s.email)}`) }) : send(res, 401, { error: "Sign in" })),
   "POST /cloud/feedback/send": async (q, req, res, s, b) => {
     if (!s) return send(res, 401, { error: "Sign in" });
     const str = (v, n) => (typeof v === "string" ? v : "").slice(0, n);
@@ -2154,6 +2169,10 @@ createServer(async (req, res) => {
     if (u.pathname.startsWith("/cloud/anthropic/")) return await anthropicProxy(req, res, u);
     if (req.method === "POST" && u.pathname === "/cloud/stripe/webhook") return await stripeWebhook(req, res);
     if (req.method === "POST" && u.pathname === "/cloud/feedback") return await feedback(req, res); // its own 20 KB body cap
+    if (req.method === "GET" && u.pathname === "/cloud/feedback") {
+      const inst = await bySpriteKey(req);
+      return inst ? send(res, 200, { reports: await reports(`data->>instance=eq.${encodeURIComponent(inst.id)}`) }) : send(res, 401, { error: "unknown instance" });
+    }
     if (req.method === "POST" && u.pathname === "/cloud/wake-at") return await wakeAt(req, res);
     if (await telegramRoute(req, res, u)) return;
     if (req.method === "POST" && u.pathname === "/cloud/feedback-reply") return await feedbackReply(req, res);
